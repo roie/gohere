@@ -7,7 +7,7 @@ import (
 
 func TestInjectBrowserArgs(t *testing.T) {
 	for _, command := range []string{
-		"vite --open /docs", "vite preview", "svelte-kit dev", "astro dev", "vp dev",
+		"vite --open /docs", "vite preview", "svelte-kit dev", "astro dev", "vp dev", "pnpm generate && astro dev",
 		"env NODE_ENV=development ./node_modules/.bin/vite --host localhost --port 3000",
 		"webpack serve --open", "webpack-cli serve", "webpack-dev-server", "rspack dev", "rspack serve", "rspack s", "rspack preview", "rsbuild", "rsbuild dev", "rsbuild preview",
 	} {

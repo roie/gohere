@@ -114,6 +114,8 @@ func TestExplicitPort(t *testing.T) {
 		{"next dev -p3002", 3002, true},
 		{"vite", 0, false},
 		{"vite --port nope", 0, false},
+		{"pnpm generate --port 1234 && astro dev", 0, false},
+		{"pnpm generate --port 1234 && astro dev --port 4321", 4321, true},
 	} {
 		port, ok := ExplicitPort(test.command)
 		if port != test.port || ok != test.ok {
@@ -133,6 +135,10 @@ func TestInjectPortArgs(t *testing.T) {
 		{"svelte kit", "svelte-kit dev", "", []string{"--", "--host", "127.0.0.1", "--port", "49231", "--strictPort"}},
 		{"astro", "astro dev", "", []string{"--", "--host", "127.0.0.1", "--port", "49231", "--strictPort"}},
 		{"astro explicit host", "astro dev --host 127.0.0.1", "", []string{"--", "--port", "49231", "--strictPort"}},
+		{"astro after generation", "pnpm generate && astro dev", "", []string{"--", "--host", "127.0.0.1", "--port", "49231", "--strictPort"}},
+		{"preparation flags", "pnpm generate --host localhost --port 1234 && astro dev", "", []string{"--", "--host", "127.0.0.1", "--port", "49231", "--strictPort"}},
+		{"chained explicit port", "pnpm generate && astro dev --port 4321", "", nil},
+		{"quoted separator", `echo "setup && astro dev"`, "", nil},
 		{"vite explicit hostname", "vite --hostname=localhost", "", []string{"--", "--port", "49231", "--strictPort"}},
 		{"vp like", "vp dev", "", []string{"--", "--host", "127.0.0.1", "--port", "49231", "--strictPort"}},
 		{"next", "next dev", "", []string{"--", "-p", "49231"}},

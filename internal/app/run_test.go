@@ -104,6 +104,21 @@ func TestPrepareScriptRun(t *testing.T) {
 	assertEnv(t, plan.Env, "HOST", "127.0.0.1")
 }
 
+func TestPrepareRunChainedAstroScript(t *testing.T) {
+	dir := tempProject(t, map[string]string{
+		"package.json":   `{"scripts":{"dev":"pnpm generate && astro dev"}}`,
+		"pnpm-lock.yaml": "",
+	})
+	plan, err := PrepareRun(cli.Command{Kind: cli.CommandRun, Script: "dev"}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"pnpm", "run", "dev", "--host", "127.0.0.1", "--port", itoa(plan.Port), "--strictPort"}
+	if !sameStrings(plan.Command, want) || !plan.ManagedPort {
+		t.Fatalf("command = %#v, managed port = %v; want %#v and managed port", plan.Command, plan.ManagedPort, want)
+	}
+}
+
 func TestPrepareRunAdditionalAdapters(t *testing.T) {
 	for _, command := range []string{"ng serve", "webpack serve", "webpack-dev-server", "parcel src/index.html", "vue-cli-service serve", "rsbuild dev", "rspack dev"} {
 		for _, targetPort := range []int{0, 5173} {

@@ -143,7 +143,7 @@ func HasExplicitPortOrHostFlag(command string) bool {
 }
 
 func HasExplicitPortFlag(command string) bool {
-	for _, field := range strings.Fields(command) {
+	for _, field := range commandWords(command) {
 		switch field {
 		case "--port", "-p":
 			return true
@@ -162,7 +162,7 @@ func HasExplicitPortFlag(command string) bool {
 }
 
 func ExplicitPort(command string) (int, bool) {
-	fields := strings.Fields(command)
+	fields := commandWords(command)
 	for i, field := range fields {
 		value := ""
 		switch {
@@ -184,7 +184,7 @@ func ExplicitPort(command string) (int, bool) {
 }
 
 func HasExplicitHostFlag(command string) bool {
-	for _, field := range strings.Fields(command) {
+	for _, field := range commandWords(command) {
 		switch field {
 		case "--host", "--hostname":
 			return true
@@ -504,6 +504,11 @@ func firstCommandWord(command string) string {
 }
 
 func commandWords(command string) []string {
+	if !strings.ContainsAny(command, "'\"`") {
+		if _, tail, ok := strings.CutLast(command, "&&"); ok {
+			command = tail
+		}
+	}
 	fields := strings.Fields(command)
 	for len(fields) > 0 {
 		word := fields[0]
