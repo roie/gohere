@@ -13,11 +13,12 @@ type lanProxyInfo struct {
 	LANHost     string
 	RouteHost   string
 	RouteScheme string
+	RouteRef    RouteRef
 }
 
-func withLANProxyContext(ctx context.Context, lanHost, routeHost, routeScheme string) context.Context {
+func withLANProxyContext(ctx context.Context, lanHost, routeHost, routeScheme string, ref RouteRef) context.Context {
 	return context.WithValue(ctx, lanProxyContextKey{}, lanProxyInfo{
-		LANHost: strings.TrimSuffix(lanHost, "."), RouteHost: strings.TrimSuffix(routeHost, "."), RouteScheme: routeScheme,
+		LANHost: strings.TrimSuffix(lanHost, "."), RouteHost: strings.TrimSuffix(routeHost, "."), RouteScheme: routeScheme, RouteRef: ref,
 	})
 }
 

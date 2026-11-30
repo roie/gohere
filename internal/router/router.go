@@ -486,6 +486,10 @@ func (s *Server) HTTPHandler() http.Handler {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		if info, lan := lanProxyInfoFromContext(r.Context()); lan && (!ok || route.Ref() != info.RouteRef || !activeLANShare(route, info.LANHost+".")) {
+			http.NotFound(w, r)
+			return
+		}
 		if !ok {
 			if isUpgradeRequest(r) {
 				http.Error(w, "gohere websocket route missing", http.StatusBadGateway)
