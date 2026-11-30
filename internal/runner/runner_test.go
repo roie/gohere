@@ -133,11 +133,17 @@ func TestInjectPortArgs(t *testing.T) {
 	}{
 		{"vite", "vite --clearScreen false", "", []string{"--", "--host", "127.0.0.1", "--port", "49231", "--strictPort"}},
 		{"svelte kit", "svelte-kit dev", "", []string{"--", "--host", "127.0.0.1", "--port", "49231", "--strictPort"}},
+		{"svelte sync then vite", "svelte-kit sync && vite dev", "", []string{"--", "--host", "127.0.0.1", "--port", "49231", "--strictPort"}},
+		{"multiple preparation steps", "pnpm lint && pnpm generate && env NODE_ENV=development astro dev", "", []string{"--", "--host", "127.0.0.1", "--port", "49231", "--strictPort"}},
+		{"direct quoted argument", `astro dev --root "my site"`, "", []string{"--", "--host", "127.0.0.1", "--port", "49231", "--strictPort"}},
+		{"variable port", "vite --port $PORT", "", []string{"--", "--host", "127.0.0.1"}},
+		{"vp prefix is not vp", "vproxy dev", "", nil},
+		{"svelte mention is not executable", "echo svelte-kit", "", nil},
 		{"astro", "astro dev", "", []string{"--", "--host", "127.0.0.1", "--port", "49231", "--strictPort"}},
 		{"astro explicit host", "astro dev --host 127.0.0.1", "", []string{"--", "--port", "49231", "--strictPort"}},
 		{"astro after generation", "pnpm generate && astro dev", "", []string{"--", "--host", "127.0.0.1", "--port", "49231", "--strictPort"}},
 		{"preparation flags", "pnpm generate --host localhost --port 1234 && astro dev", "", []string{"--", "--host", "127.0.0.1", "--port", "49231", "--strictPort"}},
-		{"chained explicit port", "pnpm generate && astro dev --port 4321", "", nil},
+		{"chained explicit port", "pnpm generate && astro dev --port 4321", "", []string{"--", "--host", "127.0.0.1"}},
 		{"quoted separator", `echo "setup && astro dev"`, "", nil},
 		{"vite explicit hostname", "vite --hostname=localhost", "", []string{"--", "--port", "49231", "--strictPort"}},
 		{"vp like", "vp dev", "", []string{"--", "--host", "127.0.0.1", "--port", "49231", "--strictPort"}},
@@ -168,7 +174,9 @@ func TestInjectPortArgs(t *testing.T) {
 		{"rsbuild build", "rsbuild build", "", nil},
 		{"rsbuild inspect", "rsbuild inspect", "", nil},
 		{"rspack build", "rspack build", "", nil},
-		{"explicit flag wins", "vite --port 3000", "", nil},
+		{"explicit flag wins", "vite --port 3000", "", []string{"--", "--host", "127.0.0.1"}},
+		{"both explicit", "astro dev --host=localhost --port=4321", "", nil},
+		{"next explicit port", "next dev -p 3000", "", nil},
 		{"escape hatch", "custom dev", "--listen", []string{"--", "--listen", "49231"}},
 	}
 
@@ -177,6 +185,32 @@ func TestInjectPortArgs(t *testing.T) {
 			got := InjectPortArgs(tt.command, 49231, tt.portFlag)
 			if !sameStrings(got, tt.want) {
 				t.Fatalf("InjectPortArgs() = %#v, want %#v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestUnsupportedShellScripts(t *testing.T) {
+	for _, command := range []string{
+		"echo hi | svelte-kit dev", "echo hi | svelte-kit dev --port 4321",
+		"astro dev | tee log", "pnpm generate && astro dev | tee log",
+		"pnpm generate || astro dev", "pnpm generate; astro dev", "pnpm generate & astro dev",
+		"astro dev > log", "astro dev < input", "astro dev # comment",
+		"(pnpm generate && astro dev)", "astro dev $(echo --port 4321)", "astro dev `echo --port 4321`",
+		"pnpm generate\nastro dev", "pnpm generate\rastro dev", "astro dev \\\n--port 4321",
+		`astro dev && echo "done"`, `echo "setup && astro dev"`, `echo 'setup' && astro dev`,
+		"&& astro dev", "pnpm generate && && astro dev", "astro dev &&",
+	} {
+		t.Run(command, func(t *testing.T) {
+			if got := InjectPortArgs(command, 49231, ""); got != nil {
+				t.Fatalf("unsupported shell script received flags: %#v", got)
+			}
+			args := []string{"--", "--port", "49231"}
+			if got := InjectBrowserArgs(command, args); !sameStrings(got, args) {
+				t.Fatalf("unsupported shell script received browser flags: %#v", got)
+			}
+			if port, ok := ExplicitPort(command); ok {
+				t.Fatalf("unsupported shell script inferred port %d", port)
 			}
 		})
 	}
@@ -195,18 +229,28 @@ func TestInjectPortArgsForHostAddsHostWhenOnlyPortIsExplicit(t *testing.T) {
 	}
 }
 
-func TestAdditionalAdaptersRespectExplicitFlags(t *testing.T) {
-	for _, command := range []string{"ng serve", "webpack serve", "webpack-dev-server", "parcel src/index.html", "vue-cli-service serve", "rsbuild dev", "rspack dev"} {
+func TestAdaptersRespectExplicitFlags(t *testing.T) {
+	for _, command := range []string{"vite", "svelte-kit dev", "astro dev", "vp dev", "nuxt dev", "ng serve", "webpack serve", "webpack-cli serve", "webpack-dev-server", "parcel src/index.html", "vue-cli-service serve", "rsbuild dev", "rspack dev"} {
 		t.Run(command, func(t *testing.T) {
-			if got := InjectPortArgs(command+" --port 3000", 49231, ""); got != nil {
-				t.Fatalf("explicit port should win, got %#v", got)
+			for _, flag := range []string{" --port 3000", " --port=3000"} {
+				want := []string{"--", "--host", "127.0.0.1"}
+				if got := InjectPortArgs(command+flag, 49231, ""); !sameStrings(got, want) {
+					t.Fatalf("explicit port should preserve host injection, got %#v, want %#v", got, want)
+				}
+				if got := InjectPortArgs(command+flag+" --host=localhost", 49231, ""); got != nil {
+					t.Fatalf("both explicit flags should be preserved, got %#v", got)
+				}
 			}
 			wantPort := []string{"--", "--port", "49231"}
-			if strings.HasPrefix(command, "rsbuild") {
+			if command == "vite" || command == "svelte-kit dev" || command == "astro dev" || command == "vp dev" {
+				wantPort = append(wantPort, "--strictPort")
+			} else if strings.HasPrefix(command, "rsbuild") {
 				wantPort = append(wantPort, "--strict-port")
 			}
-			if got := InjectPortArgs(command+" --host localhost", 49231, ""); !sameStrings(got, wantPort) {
-				t.Fatalf("explicit host should preserve port injection, got %#v, want %#v", got, wantPort)
+			for _, flag := range []string{" --host localhost", " --host=localhost"} {
+				if got := InjectPortArgs(command+flag, 49231, ""); !sameStrings(got, wantPort) {
+					t.Fatalf("explicit host should preserve port injection, got %#v, want %#v", got, wantPort)
+				}
 			}
 			got := InjectPortArgsForHost(command+" --port 3000", 49231, "", "0.0.0.0")
 			want := []string{"--", "--host", "0.0.0.0"}

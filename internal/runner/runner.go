@@ -208,7 +208,7 @@ func InjectPortArgsForHost(command string, port int, portFlag string, host strin
 	explicitHost := HasExplicitHostFlag(command)
 	tool := firstCommandWord(command)
 	if HasExplicitPortFlag(command) {
-		if !explicitHost && supportsExplicitHostArg(tool, command) && !isLoopbackHost(host) {
+		if !explicitHost && supportsExplicitHostArg(tool, command) {
 			return []string{"--", "--host", host}
 		}
 		return nil
@@ -224,7 +224,7 @@ func InjectPortArgsForHost(command string, port int, portFlag string, host strin
 		args = append(args, "--host", host)
 	}
 	switch {
-	case isViteLikeTool(tool, command):
+	case isViteLikeTool(tool):
 		// Vite-like tools get --strictPort because gohere already selected a free port.
 		return append(args, "--port", portValue, "--strictPort")
 	case tool == "next":
@@ -242,7 +242,7 @@ func InjectPortArgsForHost(command string, port int, portFlag string, host strin
 
 func InjectBrowserArgs(command string, args []string) []string {
 	tool := firstCommandWord(command)
-	supported := isViteLikeTool(tool, command)
+	supported := isViteLikeTool(tool)
 	switch tool {
 	case "webpack", "webpack-cli", "webpack-dev-server", "rspack", "rsbuild":
 		supported = supportsExplicitHostArg(tool, command)
@@ -257,7 +257,7 @@ func InjectBrowserArgs(command string, args []string) []string {
 }
 
 func supportsExplicitHostArg(tool, command string) bool {
-	if isViteLikeTool(tool, command) || tool == "nuxt" {
+	if isViteLikeTool(tool) || tool == "nuxt" {
 		return true
 	}
 	words := commandWords(command)
@@ -283,12 +283,8 @@ func supportsExplicitHostArg(tool, command string) bool {
 	}
 }
 
-func isViteLikeTool(tool, command string) bool {
-	return tool == "vite" || strings.Contains(command, "svelte-kit") || tool == "astro" || strings.HasPrefix(tool, "vp")
-}
-
-func isLoopbackHost(host string) bool {
-	return host == "127.0.0.1" || strings.EqualFold(host, "localhost")
+func isViteLikeTool(tool string) bool {
+	return tool == "vite" || tool == "svelte-kit" || tool == "astro" || tool == "vp"
 }
 
 func BuildScriptCommand(pm project.PackageManager, script string, extraArgs []string) []string {
@@ -504,10 +500,19 @@ func firstCommandWord(command string) string {
 }
 
 func commandWords(command string) []string {
-	if !strings.ContainsAny(command, "'\"`") {
-		if _, tail, ok := strings.CutLast(command, "&&"); ok {
-			command = tail
+	if strings.ContainsAny(command, "|;<>()#`\\\r\n") || strings.Contains(strings.ReplaceAll(command, "&&", ""), "&") {
+		return nil
+	}
+	if strings.Contains(command, "&&") {
+		if strings.ContainsAny(command, "'\"") {
+			return nil
 		}
+		for part := range strings.SplitSeq(command, "&&") {
+			if strings.TrimSpace(part) == "" {
+				return nil
+			}
+		}
+		_, command, _ = strings.CutLast(command, "&&")
 	}
 	fields := strings.Fields(command)
 	for len(fields) > 0 {

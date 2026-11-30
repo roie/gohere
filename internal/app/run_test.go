@@ -27,6 +27,7 @@ import (
 	"github.com/roie/gohere/internal/companion"
 	appconfig "github.com/roie/gohere/internal/config"
 	"github.com/roie/gohere/internal/lifecycle"
+	"github.com/roie/gohere/internal/project"
 	"github.com/roie/gohere/internal/router"
 	"github.com/roie/gohere/internal/runner"
 	"github.com/roie/gohere/internal/setup"
@@ -116,6 +117,53 @@ func TestPrepareRunChainedAstroScript(t *testing.T) {
 	want := []string{"pnpm", "run", "dev", "--host", "127.0.0.1", "--port", itoa(plan.Port), "--strictPort"}
 	if !sameStrings(plan.Command, want) || !plan.ManagedPort {
 		t.Fatalf("command = %#v, managed port = %v; want %#v and managed port", plan.Command, plan.ManagedPort, want)
+	}
+}
+
+func TestPrepareRunExplicitPortConsistency(t *testing.T) {
+	for _, script := range []string{"astro dev --port 4321", "astro dev --port=4321"} {
+		for _, workspace := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/workspace=%v", script, workspace), func(t *testing.T) {
+				dir := tempProject(t, map[string]string{"package.json": fmt.Sprintf(`{"scripts":{"dev":%q}}`, script)})
+				cmd := cli.Command{Kind: cli.CommandRun, Script: "dev"}
+				var plan RunPlan
+				var err error
+				if workspace {
+					plan, err = prepareWorkspacePackageRun(cmd, dir, project.PackageManagerNPM, project.WorkspacePackage{Dir: dir, Script: script}, "127.0.0.1")
+				} else {
+					plan, err = PrepareRun(cmd, dir)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := []string{"npm", "run", "dev", "--", "--host", "127.0.0.1"}
+				if !sameStrings(plan.Command, want) || plan.Port != 4321 || !plan.FixedPort || plan.ManagedPort {
+					t.Fatalf("command = %#v, port = %d, fixed = %v, managed = %v; want explicit port 4321 and host-only injection", plan.Command, plan.Port, plan.FixedPort, plan.ManagedPort)
+				}
+				assertEnv(t, plan.Env, "PORT", "4321")
+				reservation := routeReservationForPlan(cmd, plan)
+				if reservation.Target != "http://127.0.0.1:4321" || reservation.ListenTarget != reservation.Target {
+					t.Fatalf("reservation = %+v, want IPv4 port 4321", reservation)
+				}
+			})
+		}
+	}
+}
+
+func TestPrepareRunExplicitPortConflict(t *testing.T) {
+	dir := tempProject(t, map[string]string{"package.json": `{"scripts":{"dev":"astro dev --port 4321"}}`})
+	for _, port := range []int{4321, 5432} {
+		plan, err := PrepareRun(cli.Command{Kind: cli.CommandRun, Script: "dev", TargetPort: port}, dir)
+		if port != 4321 {
+			if err == nil || !strings.Contains(err.Error(), "4321") || !strings.Contains(err.Error(), "5432") {
+				t.Fatalf("error = %v, want conflicting ports", err)
+			}
+		} else {
+			if err != nil || plan.Port != 4321 || !plan.FixedPort {
+				t.Fatalf("port = %d, fixed = %v, error = %v", plan.Port, plan.FixedPort, err)
+			}
+			assertEnv(t, plan.Env, "PORT", "4321")
+		}
 	}
 }
 

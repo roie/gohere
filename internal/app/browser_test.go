@@ -24,8 +24,10 @@ func TestPrepareRunCoordinatesBrowserOpening(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := baseline.Command
-			if strings.HasPrefix(script, "vite ") || strings.HasPrefix(script, "webpack serve") {
+			if strings.HasPrefix(script, "vite ") {
 				want = append(want, "--", "--no-open")
+			} else if strings.HasPrefix(script, "webpack serve") {
+				want = append(want, "--no-open")
 			}
 			if !reflect.DeepEqual(plan.Command, want) {
 				t.Fatalf("command = %q, want %q", plan.Command, want)
@@ -77,12 +79,12 @@ func TestPrepareWorkspaceRunCoordinatesBrowserOpening(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := []string{"--no-open"}
+			want := []string{"--host", "127.0.0.1"}
 			if pm == project.PackageManagerNPM {
 				want = append([]string{"--"}, want...)
 			}
-			if !open {
-				want = nil
+			if open {
+				want = append(want, "--no-open")
 			}
 			want = append(append([]string(nil), test.prefix...), want...)
 			if !reflect.DeepEqual(plan.Command, want) {

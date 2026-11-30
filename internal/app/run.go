@@ -246,14 +246,13 @@ func prepareRunWithHost(cmd cli.Command, cwd, childHost string) (RunPlan, error)
 	if !ok {
 		return RunPlan{}, missingScriptError(cmd.Script, pkg.AvailableScripts())
 	}
-	if cmd.TargetPort == 0 {
-		if explicitPort, ok := runner.ExplicitPort(scriptCommand); ok {
-			port = explicitPort
-			env = runner.ChildEnvForHost(childBaseEnv(), port, childHost)
-		}
-	}
 	fixedPort := cmd.TargetPort != 0
-	if _, ok := runner.ExplicitPort(scriptCommand); ok {
+	if explicitPort, ok := runner.ExplicitPort(scriptCommand); ok {
+		if cmd.TargetPort != 0 && cmd.TargetPort != explicitPort {
+			return RunPlan{}, fmt.Errorf("requested port %d conflicts with script port %d; use the same port or remove :%d", cmd.TargetPort, explicitPort, cmd.TargetPort)
+		}
+		port = explicitPort
+		env = runner.ChildEnvForHost(childBaseEnv(), port, childHost)
 		fixedPort = true
 	}
 
