@@ -516,6 +516,30 @@ func TestRunWaitsForSlowChosenPortWhenNoURLIsPrinted(t *testing.T) {
 	}
 }
 
+func TestRunPublishesSilentChosenPortBeforeStartupTimeout(t *testing.T) {
+	port, err := ChooseFreePort()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{
+		Command:        []string{os.Args[0], "-test.run=TestHelperProcess", "--", "delayed-listen", strconv.Itoa(port), "0s"},
+		Env:            []string{"GOHERE_HELPER_PROCESS=1"},
+		ChosenPort:     port,
+		Stdout:         &bytes.Buffer{},
+		Stderr:         &bytes.Buffer{},
+		StartupTimeout: 10 * time.Second,
+	}
+	started := time.Now()
+	result, err := Start(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer result.Stop()
+	if result.Port != port || time.Since(started) > 5*time.Second {
+		t.Fatalf("port = %d after %v, want %d well before the startup timeout", result.Port, time.Since(started), port)
+	}
+}
+
 func TestStartRunsCommandInConfiguredDir(t *testing.T) {
 	dir := t.TempDir()
 	cfg := Config{

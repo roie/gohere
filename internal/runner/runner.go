@@ -383,32 +383,57 @@ func (r *Result) WaitReady() (err error) {
 	}()
 	cfg := r.config
 	timeout := cfg.StartupTimeout
-	select {
-	case port := <-r.detected:
-		return r.confirmListener(port)
-	case <-r.done:
-		return r.startupError()
-	case <-time.After(timeout):
-		if !cfg.RequireDetectedPort && cfg.ChosenPort != 0 && PortReachable(cfg.ChosenPort) {
-			return r.confirmListener(cfg.ChosenPort)
-		}
-		if !cfg.RequireDetectedPort && cfg.ChosenPort != 0 {
-			reachabilityTimeout := cfg.ReachabilityTimeout
-			if reachabilityTimeout == 0 {
-				reachabilityTimeout = defaultChosenPortStartupDeadline - timeout
-			}
-			port, err := waitForChosenPort(r, r.detected, r.done, cfg.ChosenPort, reachabilityTimeout)
-			if err == nil {
-				return r.confirmListener(port)
-			}
-			if !errors.Is(err, ErrNoLocalURL) {
-				return err
-			}
-		}
-		terminateProcessTree(r.cmd)
-		<-r.done
-		return ErrNoLocalURL
+	deadline := time.After(timeout)
+	var poll <-chan time.Time
+	if !cfg.RequireDetectedPort && cfg.ChosenPort != 0 {
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
+		poll = ticker.C
 	}
+	for {
+		select {
+		case port := <-r.detected:
+			return r.confirmListener(port)
+		case <-r.done:
+			return r.startupError()
+		case <-poll:
+			if r.ownsServingPort(cfg.ChosenPort) {
+				return r.confirmListener(cfg.ChosenPort)
+			}
+		case <-deadline:
+			return r.chosenPortAfterTimeout(timeout)
+		}
+	}
+}
+
+func (r *Result) ownsServingPort(port int) bool {
+	ctx, cancel := context.WithTimeout(r.ctx, time.Second)
+	defer cancel()
+	owned, err := listenerOwned(ctx, r.listenerHost(), port, r.PID())
+	return err == nil && owned && PortReachable(port)
+}
+
+func (r *Result) chosenPortAfterTimeout(timeout time.Duration) error {
+	cfg := r.config
+	if !cfg.RequireDetectedPort && cfg.ChosenPort != 0 && PortReachable(cfg.ChosenPort) {
+		return r.confirmListener(cfg.ChosenPort)
+	}
+	if !cfg.RequireDetectedPort && cfg.ChosenPort != 0 {
+		reachabilityTimeout := cfg.ReachabilityTimeout
+		if reachabilityTimeout == 0 {
+			reachabilityTimeout = defaultChosenPortStartupDeadline - timeout
+		}
+		port, err := waitForChosenPort(r, r.detected, r.done, cfg.ChosenPort, reachabilityTimeout)
+		if err == nil {
+			return r.confirmListener(port)
+		}
+		if !errors.Is(err, ErrNoLocalURL) {
+			return err
+		}
+	}
+	terminateProcessTree(r.cmd)
+	<-r.done
+	return ErrNoLocalURL
 }
 
 func (r *Result) startupError() error {

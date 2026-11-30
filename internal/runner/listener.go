@@ -48,11 +48,16 @@ func listenerDescendsFrom(owners []int, parents map[int]int, root int) (bool, er
 	return true, nil
 }
 
-func (r *Result) confirmListener(port int) error {
+func (r *Result) listenerHost() string {
 	host := r.config.ListenHost
 	if host == "" || host == "localhost" {
-		host = "127.0.0.1"
+		return "127.0.0.1"
 	}
+	return host
+}
+
+func (r *Result) confirmListener(port int) error {
+	host := r.listenerHost()
 	ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
 	defer cancel()
 	endpoint := net.JoinHostPort(host, strconv.Itoa(port))
