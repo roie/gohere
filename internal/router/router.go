@@ -543,7 +543,6 @@ func (s *Server) HTTPHandler() http.Handler {
 			})
 			return
 		}
-		// Bound admitted work as well as sockets; Transport queues honor request cancellation.
 		select {
 		case s.proxyRequests <- struct{}{}:
 			defer func() { <-s.proxyRequests }()

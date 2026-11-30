@@ -673,7 +673,6 @@ func startTLSTestServer(
 			}
 			if err := connection.Handshake(); err != nil {
 				rawConnection.Close()
-				// Another local process can connect to this ephemeral port without speaking TLS.
 				var notTLS tls.RecordHeaderError
 				if errors.As(err, &notTLS) && strays < 10 {
 					strays++

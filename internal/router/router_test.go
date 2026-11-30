@@ -924,9 +924,6 @@ func TestProxyHTTPUpstreamErrorReturnsJSONForAPIClient(t *testing.T) {
 	}
 }
 
-// failingUpstreamTarget returns an upstream that closes every connection.
-// A closed port is not used because some networks (WSL mirrored mode) drop
-// connections to it instead of refusing them, stalling until the dial timeout.
 func failingUpstreamTarget(t *testing.T) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

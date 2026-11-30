@@ -93,8 +93,6 @@ func stopInstalledRouter(ctx context.Context, cfg routerStopConfig) (bool, error
 	}
 
 	if state != processMatched {
-		// Boot time follows the wall clock, so a stale-since-boot inference is
-		// trusted only when no router accepts shutdown or answers health.
 		if staleSinceBoot && (adminErr == nil || adminHealth(ctx) == nil) {
 			return false, unverifiedRouterError(cfg, pid, inspectErr)
 		}

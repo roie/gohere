@@ -180,8 +180,6 @@ func publishRuntimeRecords(stateDir string, pid int, instanceID string) error {
 	return nil
 }
 
-// releaseRuntimeRecords removes only this router's own records, so an old
-// router closing late cannot erase a newer router's PID or instance.
 func releaseRuntimeRecords(stateDir string, pid int, instanceID string) error {
 	if _, err := os.Stat(stateDir); errors.Is(err, os.ErrNotExist) {
 		return nil

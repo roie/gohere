@@ -36,8 +36,7 @@ type routerProcess interface {
 	Close() error
 }
 
-// parseProcArgs2Path returns the executable path from a Darwin KERN_PROCARGS2
-// buffer: a 4-byte C int argc followed by the NUL-terminated exec path.
+// KERN_PROCARGS2 prefixes the executable path with argc: https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_sysctl.c
 func parseProcArgs2Path(buf []byte) (string, error) {
 	if len(buf) <= 4 {
 		return "", errors.New("kern.procargs2 buffer is too short")
@@ -93,8 +92,7 @@ func resolveExecutablePath(path string) (string, error) {
 	return filepath.Join(dir, filepath.Base(path)), nil
 }
 
-// linuxExecutableLink strips the " (deleted)" marker the kernel appends to
-// /proc/<pid>/exe when the running binary was unlinked or replaced.
+// Unlinked executables gain a " (deleted)" suffix: https://man7.org/linux/man-pages/man5/proc_pid_exe.5.html
 func linuxExecutableLink(target string, lstat func(string) (os.FileInfo, error)) string {
 	trimmed, deleted := strings.CutSuffix(target, " (deleted)")
 	if !deleted {

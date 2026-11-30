@@ -267,8 +267,6 @@ func untrustWSLHTTPSCAIfEnabled(ctx context.Context, stateDir string, untrustCA 
 	if err := untrustCA(ctx, []string{fingerprint}); err != nil {
 		return err
 	}
-	// A retry after a later failure must not untrust again: deleting an
-	// already removed certificate fails on Windows.
 	return appconfig.Save(stateDir, appconfig.Config{HTTPS: false})
 }
 
@@ -297,9 +295,7 @@ func removeInstalledFile(path string) error {
 	return removePathWithRetry(path, os.Remove, 30, 100*time.Millisecond)
 }
 
-// moveAsideRunningExecutable handles uninstall run from the installed binary
-// itself: Windows cannot delete a running executable but can rename it, so it
-// is moved into the temp directory instead.
+// Windows rejects deletion of open memory-mapped files: https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-deletefilew
 func moveAsideRunningExecutable(goos, path, executable, tempDir string) (bool, error) {
 	if goos != "windows" || executable == "" {
 		return false, nil

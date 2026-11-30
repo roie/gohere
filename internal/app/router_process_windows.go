@@ -7,9 +7,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// windowsRouterProcess keeps one process handle open; the PID cannot be reused
-// while the handle exists, so inspection, termination, and exit checks all
-// target the same process.
+// Process handles remain valid after exit: https://learn.microsoft.com/en-us/windows/win32/procthread/process-handles-and-identifiers
 type windowsRouterProcess struct {
 	handle  windows.Handle
 	absent  bool

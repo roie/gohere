@@ -18,14 +18,11 @@ import (
 const linuxCAFilename = "gohere-local-ca.crt"
 
 type linuxTrustStore struct {
-	dir     string
-	command []string
-	// createDir allows the Debian layout when ca-certificates has not created its directory yet.
+	dir       string
+	command   []string
 	createDir bool
 }
 
-// linuxTrustStores is ordered so that a distribution-specific anchor directory
-// wins over the Debian fallback, which only needs update-ca-certificates.
 var linuxTrustStores = []linuxTrustStore{
 	{dir: "/usr/local/share/ca-certificates", command: []string{"update-ca-certificates"}},
 	{dir: "/etc/pki/ca-trust/source/anchors", command: []string{"update-ca-trust", "extract"}},
@@ -56,7 +53,7 @@ var LinuxHost = struct {
 		if _, err := exec.LookPath(name); err == nil {
 			return true
 		}
-		// sudo's secure_path includes sbin directories that a normal user's PATH may not.
+		// sudo's secure_path may include sbin directories absent from the user's PATH: https://www.sudo.ws/docs/man/sudoers.man/#secure_path
 		for _, dir := range []string{"/usr/sbin", "/usr/bin", "/sbin", "/bin"} {
 			if info, err := os.Stat(path.Join(dir, name)); err == nil && info.Mode().IsRegular() {
 				return true
@@ -97,8 +94,6 @@ func linuxCAPaths() []string {
 	return paths
 }
 
-// verifyLinuxCA accepts a SHA-256 or SHA-1 hex fingerprint: native Linux
-// passes SHA-256, while WSL passes the SHA-1 thumbprint it also gives certutil.
 func verifyLinuxCA(path, fingerprint string) error {
 	data, err := LinuxHost.ReadFile(path)
 	if err != nil {
@@ -140,8 +135,6 @@ func trustLinuxCA(ctx context.Context, runner CommandRunner, caPath string) erro
 	return nil
 }
 
-// rollbackLinuxCA removes a copied CA so a failed install does not leave an
-// anchor that the next system trust refresh would silently trust.
 func rollbackLinuxCA(ctx context.Context, runner CommandRunner, store linuxTrustStore, target string) error {
 	if err := runner.Run(ctx, "sudo", "rm", "-f", target); err != nil {
 		return fmt.Errorf("could not roll back %s; remove it and run sudo %s: %w", target, strings.Join(store.command, " "), err)
@@ -152,8 +145,6 @@ func rollbackLinuxCA(ctx context.Context, runner CommandRunner, store linuxTrust
 	return nil
 }
 
-// untrustLinuxCA removes only CA files that match fingerprint. Every installed
-// file is verified before any is removed, so a mismatch changes nothing.
 func untrustLinuxCA(ctx context.Context, runner CommandRunner, fingerprints []string) error {
 	if len(fingerprints) == 0 || slices.Contains(fingerprints, "") {
 		return fmt.Errorf("certificate fingerprint is required")
@@ -291,7 +282,7 @@ func TrustCA(ctx context.Context, goos string, runner CommandRunner, caPath stri
 		if block == nil || block.Type != "CERTIFICATE" {
 			return fmt.Errorf("%s is not a PEM certificate", caPath)
 		}
-		// certutil identifies certificates by their Windows SHA-1 thumbprint.
+		// certutil accepts SHA-1 certificate hashes: https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/certutil#-store
 		fingerprint := sha1.Sum(block.Bytes)
 		if err := runner.Run(ctx, "certutil", "-user", "-store", "Root", hex.EncodeToString(fingerprint[:])); err == nil {
 			return nil

@@ -13,8 +13,7 @@ type unixRouterProcess struct {
 	process *os.Process
 }
 
-// openRouterProcess uses os.FindProcess, which holds a pidfd on Linux 5.4+, so
-// signals sent through it cannot reach a process that later reuses the PID.
+// Where supported, Go uses pidfds to avoid PID-reuse races: https://github.com/golang/go/blob/go1.27.3/src/os/pidfd_linux.go
 func openRouterProcess(pid int) routerProcess {
 	process, _ := os.FindProcess(pid)
 	return &unixRouterProcess{pid: pid, process: process}
@@ -46,8 +45,7 @@ func (p *unixRouterProcess) Inspect(stableBinary string) (processState, error) {
 	} else {
 		state, inspectErr = compareUnixExecutable(exe, stableBinary)
 	}
-	// The path lookup is by PID; probe again so a concurrent exit is reported
-	// as absent rather than as the identity of a process that reused the PID.
+	// /proc executable lookup uses a numeric PID, not the pidfd: https://man7.org/linux/man-pages/man5/proc_pid_exe.5.html
 	alive, err = p.exists()
 	if err != nil {
 		return processUnknown, errors.Join(inspectErr, err)

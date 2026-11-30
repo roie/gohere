@@ -75,7 +75,6 @@ func responseDestinations(inbound packet, question dns.Question, lastMulticast, 
 	if !unicastRequested || !onLink {
 		return []netip.AddrPort{mdnsIPv4AddrPort}
 	}
-	// Wi-Fi often delays multicast to sleeping clients, so a querier asking for unicast always gets a unicast copy.
 	if now.Sub(lastMulticast) < time.Duration(recordTTL/4)*time.Second {
 		return []netip.AddrPort{inbound.Source}
 	}

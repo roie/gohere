@@ -37,8 +37,6 @@ func useRealGroupRunners(t *testing.T) {
 	t.Cleanup(func() { launchGroupRunnerFunc = original })
 }
 
-// Ports below every default ephemeral range cannot be handed to another
-// test's port-0 listener while the helper process is still starting.
 func choosePlannedTestPort(t *testing.T) int {
 	t.Helper()
 	for range 100 {

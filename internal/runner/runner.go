@@ -233,7 +233,6 @@ func InjectPortArgsForHost(command string, port int, portFlag string, host strin
 	}
 	switch {
 	case isViteLikeTool(tool):
-		// Vite-like tools get --strictPort because gohere already selected a free port.
 		return append(args, "--port", portValue, "--strictPort")
 	case tool == "next":
 		return []string{"--", "-p", portValue}

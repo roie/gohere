@@ -156,8 +156,7 @@ func newPlatformTransport(spec Interface) (transport, error) {
 		return controlErr
 	}}
 
-	// Windows gives a unicast datagram for a shared wildcard port to only one socket; binding the
-	// interface address makes direct unicast queries (RFC 6762 section 5.5) reach this responder.
+	// Shared Windows ports route unicast nondeterministically: https://learn.microsoft.com/en-us/windows/win32/winsock/using-so-reuseaddr-and-so-exclusiveaddruse
 	packetConn, err := listenConfig.ListenPacket(context.TODO(), "udp4", netip.AddrPortFrom(spec.Prefix.Addr(), 5353).String())
 	if err != nil {
 		return nil, fmt.Errorf("listen for Windows LAN mDNS: %w", err)
