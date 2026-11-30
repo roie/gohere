@@ -281,7 +281,7 @@ func TestOpenStaticFileRetainsConfinedDescriptorAfterRename(t *testing.T) {
 	if err := os.WriteFile(path, []byte("inside"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	file, _, _, err := openStaticFile(root, "asset.txt")
+	file, _, _, _, err := openStaticFile(root, "asset.txt")
 	if err != nil {
 		t.Fatal(err)
 	}

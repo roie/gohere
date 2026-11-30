@@ -59,12 +59,19 @@ func HandlerWithConfig(cfg Config) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		file, info, name, err := openStaticFile(root, localPath)
+		file, info, name, directory, err := openStaticFile(root, localPath)
 		if err != nil {
 			http.NotFound(w, r)
 			return
 		}
 		defer file.Close()
+		if directory && !strings.HasSuffix(r.URL.Path, "/") {
+			target := r.URL.Clone()
+			target.Path = "/" + filepath.ToSlash(localPath) + "/"
+			target.RawPath = ""
+			http.Redirect(w, r, target.RequestURI(), http.StatusMovedPermanently)
+			return
+		}
 		if live && isHTMLFile(name) {
 			serveLiveHTML(w, r, file, info, name)
 			return
@@ -182,36 +189,37 @@ func isHTMLFile(path string) bool {
 	return ext == ".html" || ext == ".htm"
 }
 
-func openStaticFile(root, relative string) (*os.File, os.FileInfo, string, error) {
+func openStaticFile(root, relative string) (*os.File, os.FileInfo, string, bool, error) {
 	file, err := os.OpenInRoot(root, relative)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, "", false, err
 	}
 	info, err := file.Stat()
 	if err != nil {
 		file.Close()
-		return nil, nil, "", err
+		return nil, nil, "", false, err
 	}
 	name := filepath.Base(relative)
-	if info.IsDir() {
+	directory := info.IsDir()
+	if directory {
 		file.Close()
 		relative = filepath.Join(relative, "index.html")
 		file, err = os.OpenInRoot(root, relative)
 		if err != nil {
-			return nil, nil, "", err
+			return nil, nil, "", false, err
 		}
 		info, err = file.Stat()
 		if err != nil {
 			file.Close()
-			return nil, nil, "", err
+			return nil, nil, "", false, err
 		}
 		name = "index.html"
 	}
 	if !info.Mode().IsRegular() || !resolvesToVisiblePath(root, relative, info) {
 		file.Close()
-		return nil, nil, "", fs.ErrNotExist
+		return nil, nil, "", false, fs.ErrNotExist
 	}
-	return file, info, name, nil
+	return file, info, name, directory, nil
 }
 
 func serveLiveHTML(w http.ResponseWriter, r *http.Request, file *os.File, info os.FileInfo, name string) {
