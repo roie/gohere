@@ -58,24 +58,24 @@ func TestTrustCALinuxUsesDetectedTrustStore(t *testing.T) {
 		want [][]string
 	}{
 		{"debian", debianHost, [][]string{
-			{"sudo", "cp", "/tmp/ca.pem", "/usr/local/share/ca-certificates/gohere-local-ca.crt"},
+			{"sudo", "install", "-m", "0644", "/tmp/ca.pem", "/usr/local/share/ca-certificates/gohere-local-ca.crt"},
 			{"sudo", "update-ca-certificates"},
 		}},
 		{"debian without ca-certificates directory", linuxHostSpec{commands: []string{"update-ca-certificates"}}, [][]string{
 			{"sudo", "mkdir", "-p", "/usr/local/share/ca-certificates"},
-			{"sudo", "cp", "/tmp/ca.pem", "/usr/local/share/ca-certificates/gohere-local-ca.crt"},
+			{"sudo", "install", "-m", "0644", "/tmp/ca.pem", "/usr/local/share/ca-certificates/gohere-local-ca.crt"},
 			{"sudo", "update-ca-certificates"},
 		}},
 		{"fedora", fedoraHost, [][]string{
-			{"sudo", "cp", "/tmp/ca.pem", "/etc/pki/ca-trust/source/anchors/gohere-local-ca.crt"},
+			{"sudo", "install", "-m", "0644", "/tmp/ca.pem", "/etc/pki/ca-trust/source/anchors/gohere-local-ca.crt"},
 			{"sudo", "update-ca-trust", "extract"},
 		}},
 		{"arch", linuxHostSpec{dirs: []string{"/etc/ca-certificates/trust-source/anchors"}, commands: []string{"update-ca-trust"}}, [][]string{
-			{"sudo", "cp", "/tmp/ca.pem", "/etc/ca-certificates/trust-source/anchors/gohere-local-ca.crt"},
+			{"sudo", "install", "-m", "0644", "/tmp/ca.pem", "/etc/ca-certificates/trust-source/anchors/gohere-local-ca.crt"},
 			{"sudo", "update-ca-trust", "extract"},
 		}},
 		{"opensuse", linuxHostSpec{dirs: []string{"/etc/pki/trust/anchors"}, commands: []string{"update-ca-certificates"}}, [][]string{
-			{"sudo", "cp", "/tmp/ca.pem", "/etc/pki/trust/anchors/gohere-local-ca.crt"},
+			{"sudo", "install", "-m", "0644", "/tmp/ca.pem", "/etc/pki/trust/anchors/gohere-local-ca.crt"},
 			{"sudo", "update-ca-certificates"},
 		}},
 	}
@@ -112,7 +112,7 @@ func TestTrustCALinuxRollsBackWhenRefreshFails(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 	runner.want(t,
-		[]string{"sudo", "cp", "/tmp/ca.pem", "/etc/pki/ca-trust/source/anchors/gohere-local-ca.crt"},
+		[]string{"sudo", "install", "-m", "0644", "/tmp/ca.pem", "/etc/pki/ca-trust/source/anchors/gohere-local-ca.crt"},
 		[]string{"sudo", "update-ca-trust", "extract"},
 		[]string{"sudo", "rm", "-f", "/etc/pki/ca-trust/source/anchors/gohere-local-ca.crt"},
 		[]string{"sudo", "update-ca-trust", "extract"},
@@ -122,14 +122,14 @@ func TestTrustCALinuxRollsBackWhenRefreshFails(t *testing.T) {
 func TestTrustCALinuxRollsBackWhenCopyFails(t *testing.T) {
 	simulateLinuxHost(t, debianHost)
 	copyErr := errors.New("disk full")
-	runner := &recordingRunner{fail: map[string]error{"cp": copyErr}}
+	runner := &recordingRunner{fail: map[string]error{"install": copyErr}}
 
 	err := TrustCA(t.Context(), "linux", runner, "/tmp/ca.pem")
 	if !errors.Is(err, copyErr) {
 		t.Fatalf("err = %v", err)
 	}
 	runner.want(t,
-		[]string{"sudo", "cp", "/tmp/ca.pem", "/usr/local/share/ca-certificates/gohere-local-ca.crt"},
+		[]string{"sudo", "install", "-m", "0644", "/tmp/ca.pem", "/usr/local/share/ca-certificates/gohere-local-ca.crt"},
 		[]string{"sudo", "rm", "-f", "/usr/local/share/ca-certificates/gohere-local-ca.crt"},
 		[]string{"sudo", "update-ca-certificates"},
 	)

@@ -87,7 +87,7 @@ func TestInstallWSLIntegrationKeepsOnlyEdgeAndPublicAuthorityState(t *testing.T)
 	wantCommands := [][]string{
 		{"sudo", "setcap", "cap_net_bind_service=+ep", edgeBinary},
 		{"sudo", "mkdir", "-p", "/usr/local/share/ca-certificates"},
-		{"sudo", "cp", filepath.Join(integrationDir, "windows-ca.pem"), "/usr/local/share/ca-certificates/gohere-local-ca.crt"},
+		{"sudo", "install", "-m", "0644", filepath.Join(integrationDir, "windows-ca.pem"), "/usr/local/share/ca-certificates/gohere-local-ca.crt"},
 		{"sudo", "update-ca-certificates"},
 	}
 	if !reflect.DeepEqual(runner.commands, wantCommands) {

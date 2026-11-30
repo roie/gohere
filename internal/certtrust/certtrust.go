@@ -131,7 +131,7 @@ func trustLinuxCA(ctx context.Context, runner CommandRunner, caPath string) erro
 			return err
 		}
 	}
-	if err := runner.Run(ctx, "sudo", "cp", caPath, target); err != nil {
+	if err := runner.Run(ctx, "sudo", "install", "-m", "0644", caPath, target); err != nil {
 		return errors.Join(err, rollbackLinuxCA(ctx, runner, store, target))
 	}
 	if err := refreshLinuxTrust(ctx, runner, store); err != nil {
