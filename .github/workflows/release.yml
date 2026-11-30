@@ -134,31 +134,7 @@ jobs:
             ]
           }
           EOF
-          cat > bin/gohere.js <<'EOF'
-          #!/usr/bin/env node
-
-          const { spawnSync } = require("node:child_process");
-          const path = require("node:path");
-
-          const platform = process.platform;
-          const arch = process.arch;
-          const exe = platform === "win32" ? "gohere.exe" : "gohere";
-          const binary = path.join(__dirname, "..", "vendor", `${platform}-${arch}`, exe);
-
-          const result = spawnSync(binary, process.argv.slice(2), { stdio: "inherit" });
-
-          if (result.error) {
-            console.error(`gohere binary not available for ${platform}-${arch}`);
-            console.error(result.error.message);
-            process.exit(1);
-          }
-
-          if (result.signal) {
-            process.kill(process.pid, result.signal);
-          }
-
-          process.exit(result.status ?? 1);
-          EOF
+          cp npm/gohere.js bin/gohere.js
           chmod +x bin/gohere.js
 
       - name: Pack and smoke test npm package
@@ -245,6 +221,16 @@ jobs:
           start_route package-about https://package-about.localhost/pages/about.html pages/about.html
           grep -q 'about package smoke' "$smoke_dir/response.html"
           cleanup_route
+
+          start_route package-signal https://package-signal.localhost/ ./dist
+          kill -TERM "$route_pid"
+          wait "$route_pid" || true
+          route_pid=""
+          route_name=""
+          if curl --fail --silent --max-time 2 https://package-signal.localhost/ > /dev/null; then
+            echo "Route kept serving after only the npm wrapper was terminated" >&2
+            exit 1
+          fi
 
       - name: Publish npm package
         # Auth uses npm Trusted Publishing/OIDC for this workflow, so NODE_AUTH_TOKEN is intentionally not set.
