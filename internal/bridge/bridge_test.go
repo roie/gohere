@@ -168,5 +168,8 @@ type fakeProbeClient struct {
 
 func (c *fakeProbeClient) ProbeTarget(ctx context.Context, target string) (bool, error) {
 	c.target = target
-	return c.reachable, nil
+	if !c.reachable {
+		return false, nil
+	}
+	return (requestProbeClient{}).ProbeTarget(ctx, target)
 }

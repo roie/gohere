@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync/atomic"
 )
 
 var (
@@ -25,9 +26,10 @@ type ProbeClient interface {
 type ProbeServer struct {
 	Addr string
 
-	server *http.Server
-	ln     net.Listener
-	token  string
+	server   *http.Server
+	ln       net.Listener
+	token    string
+	received atomic.Bool
 }
 
 func IsWSLVersion(version string) bool {
@@ -98,18 +100,19 @@ func StartProbeServer(ctx context.Context, host string) (*ProbeServer, error) {
 		ln.Close()
 		return nil, err
 	}
-	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	probe := &ProbeServer{Addr: ln.Addr().String(), ln: ln, token: token}
+	probe.server = &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("token") != token {
 			http.NotFound(w, r)
 			return
 		}
+		probe.received.Store(true)
 		w.WriteHeader(http.StatusOK)
 		if r.Method != http.MethodHead {
 			w.Write([]byte("ok\n"))
 		}
 	})}
-	probe := &ProbeServer{Addr: ln.Addr().String(), server: server, ln: ln, token: token}
-	go server.Serve(ln)
+	go probe.server.Serve(ln)
 	go func() {
 		<-ctx.Done()
 		probe.Close()
@@ -165,5 +168,5 @@ func ProbeBridge(ctx context.Context, client ProbeClient, wslIP string) (bool, s
 	if err != nil {
 		return false, target, err
 	}
-	return reachable, target, nil
+	return reachable && probe.received.Load(), target, nil
 }
