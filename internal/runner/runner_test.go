@@ -531,7 +531,9 @@ func TestStartRunsCommandInConfiguredDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer result.Stop()
+	if err := result.Stop(); err != nil {
+		t.Fatal(err)
+	}
 
 	got := firstNonEmptyLine(cfg.Stdout.(*bytes.Buffer).String())
 	canonicalGot, err := filepath.EvalSymlinks(got)
