@@ -78,6 +78,16 @@ func TestChildEnvForHostSetsCustomHost(t *testing.T) {
 	assertEnv(t, env, "NUXT_HOST", "0.0.0.0")
 }
 
+func TestChildEnvKeepsAstroServersInForegroundUnlessUserChose(t *testing.T) {
+	env := ChildEnv([]string{"PATH=/bin"}, 49231)
+	assertEnv(t, env, "ASTRO_DEV_BACKGROUND", "0")
+	assertEnv(t, env, "ASTRO_PREVIEW_BACKGROUND", "0")
+
+	env = ChildEnv([]string{"ASTRO_DEV_BACKGROUND=1", "ASTRO_PREVIEW_BACKGROUND=1"}, 49231)
+	assertEnv(t, env, "ASTRO_DEV_BACKGROUND", "1")
+	assertEnv(t, env, "ASTRO_PREVIEW_BACKGROUND", "1")
+}
+
 func TestPortFlagConflictDetection(t *testing.T) {
 	tests := []struct {
 		command string

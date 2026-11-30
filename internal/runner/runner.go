@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -133,6 +134,13 @@ func ChildEnvForHost(base []string, port int, host string) []string {
 	for _, key := range []string{"PORT", "HOST", "NUXT_PORT", "NUXT_HOST"} {
 		if !seen[key] {
 			out = append(out, key+"="+overrides[key])
+		}
+	}
+	// Astro backgrounds itself under detected agents; gohere supervises its child in the foreground.
+	// https://github.com/withastro/astro/blob/astro@7.4.13/packages/astro/src/cli/server.ts#L51-L61
+	for _, key := range []string{"ASTRO_DEV_BACKGROUND", "ASTRO_PREVIEW_BACKGROUND"} {
+		if !slices.ContainsFunc(base, func(item string) bool { return strings.HasPrefix(item, key+"=") }) {
+			out = append(out, key+"=0")
 		}
 	}
 	return out
