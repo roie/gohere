@@ -752,8 +752,8 @@ func reusableExistingRoute(plan RunPlan, statuses []lifecycle.RouteStatus) (rout
 		if status.Route.PreferredScheme != plan.URLScheme {
 			continue
 		}
-		if status.Route.OwnerEnv == "wsl" &&
-			(status.Route.LeaseExpiresAt.IsZero() || router.RouteLeaseExpired(status.Route, time.Now())) {
+		if router.RouteLeaseExpired(status.Route, time.Now()) ||
+			(status.Route.OwnerEnv == "wsl" && status.Route.LeaseExpiresAt.IsZero()) {
 			continue
 		}
 		if lifecycle.RouteMatchesAnyCWD(status.Route, absCWDs) {
