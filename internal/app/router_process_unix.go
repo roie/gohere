@@ -42,7 +42,7 @@ func (p *unixRouterProcess) Inspect(stableBinary string) (processState, error) {
 	}
 	state, inspectErr := processUnknown, error(nil)
 	if exe, err := processExecutable(p.pid); err != nil {
-		inspectErr = err
+		state, inspectErr = inspectUnreadableExecutable(p.pid, stableBinary, err)
 	} else {
 		state, inspectErr = compareUnixExecutable(exe, stableBinary)
 	}

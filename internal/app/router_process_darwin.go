@@ -9,3 +9,7 @@ func processExecutable(pid int) (string, error) {
 	}
 	return parseProcArgs2Path(buf)
 }
+
+func inspectUnreadableExecutable(_ int, _ string, err error) (processState, error) {
+	return processUnknown, err
+}
