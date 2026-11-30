@@ -1890,7 +1890,19 @@ func promptAndRunSetup(ctx context.Context, out io.Writer, health func(context.C
 }
 
 func requiresHTTPSSetup(cmd cli.Command) bool {
-	return cmd.URLScheme == AutoURLScheme && !cmd.HTTP && !httpsConfigEnabled(router.DefaultStateDir())
+	stateDir := router.DefaultStateDir()
+	return cmd.URLScheme == AutoURLScheme && !cmd.HTTP && (!httpsConfigEnabled(stateDir) || httpsRepairNeeded(stateDir))
+}
+
+func httpsRepairNeeded(stateDir string) bool {
+	if detectWSLFunc() {
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "ca")); errors.Is(err, os.ErrNotExist) && !httpsConfigEnabled(stateDir) {
+		return false
+	}
+	needed, err := localcert.Store{StateDir: stateDir}.RepairNeeded()
+	return err != nil || needed
 }
 
 func ensureHTTPSBrowserTrust(ctx context.Context, cmd cli.Command) error {
@@ -3169,7 +3181,7 @@ func stableBinaryName(goos string) string {
 }
 
 func Setup(ctx context.Context) error {
-	if installedServiceOutdatedFunc() {
+	if installedServiceOutdatedFunc() || httpsRepairNeeded(router.DefaultStateDir()) {
 		if err := serviceStopFunc(ctx); err != nil {
 			return err
 		}

@@ -156,10 +156,11 @@ func TestUninstallUntrustsHTTPSCAWhenEnabled(t *testing.T) {
 	if _, err := store.EnsureCA(); err != nil {
 		t.Fatal(err)
 	}
-	wantFingerprint, err := caUntrustFingerprint(stateDir)
+	current, err := store.CurrentCertDER()
 	if err != nil {
 		t.Fatal(err)
 	}
+	wantFingerprint := trustFingerprint(current)
 	oldPromptInput := promptInput
 	defer func() {
 		promptInput = oldPromptInput
@@ -171,8 +172,8 @@ func TestUninstallUntrustsHTTPSCAWhenEnabled(t *testing.T) {
 	if err := UninstallWithConfig(context.Background(), &out, UninstallConfig{
 		StateDir:  stateDir,
 		ConfigDir: configDir,
-		UntrustCA: func(ctx context.Context, fingerprint string) error {
-			fingerprints = append(fingerprints, fingerprint)
+		UntrustCA: func(ctx context.Context, got []string) error {
+			fingerprints = append(fingerprints, got...)
 			return nil
 		},
 	}); err != nil {
@@ -244,8 +245,8 @@ func TestUninstallKeepsInstallWhenCARemovalFails(t *testing.T) {
 				StateDir:      stateDir,
 				ConfigDir:     configDir,
 				CommandRunner: &uninstallRecordingRunner{},
-				UntrustCA: func(ctx context.Context, fingerprint string) error {
-					return certtrust.UntrustCA(ctx, "linux", trustRunner, fingerprint)
+				UntrustCA: func(ctx context.Context, fingerprints []string) error {
+					return certtrust.UntrustCA(ctx, "linux", trustRunner, fingerprints...)
 				},
 				RemoveUserPath:      func(context.Context, string) error { pathRemoved = true; return nil },
 				RemoveFirewallRules: func(context.Context, string) error { firewallRun = true; return nil },
@@ -283,7 +284,7 @@ func (r *failingCommandRunner) Run(_ context.Context, command string, args ...st
 	return nil
 }
 
-func TestUninstallDoesNotUntrustWhenHTTPSDisabled(t *testing.T) {
+func TestUninstallDoesNotUntrustWithoutCertificateAuthority(t *testing.T) {
 	stateDir := t.TempDir()
 	configDir := t.TempDir()
 	if err := appconfig.Save(stateDir, appconfig.Config{HTTPS: false}); err != nil {
@@ -299,8 +300,8 @@ func TestUninstallDoesNotUntrustWhenHTTPSDisabled(t *testing.T) {
 	if err := UninstallWithConfig(context.Background(), &out, UninstallConfig{
 		StateDir:  stateDir,
 		ConfigDir: configDir,
-		UntrustCA: func(ctx context.Context, fingerprint string) error {
-			t.Fatal("untrust should not run when HTTPS is disabled")
+		UntrustCA: func(ctx context.Context, fingerprints []string) error {
+			t.Fatal("untrust should not run without a certificate authority")
 			return nil
 		},
 	}); err != nil {

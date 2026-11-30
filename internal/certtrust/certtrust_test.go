@@ -15,8 +15,10 @@ import (
 	"fmt"
 	"math/big"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -282,24 +284,69 @@ func TestTrustCAWindowsCommand(t *testing.T) {
 	}
 }
 
-func TestUntrustCADarwinUsesFingerprint(t *testing.T) {
-	runner := &recordingRunner{}
-
-	if err := UntrustCA(context.Background(), "darwin", runner, "abc123"); err != nil {
-		t.Fatal(err)
+func TestUntrustCARemovesOnlyConfirmedPresentEntries(t *testing.T) {
+	const darwinDelete = "sudo security delete-certificate -Z ABC123 /Library/Keychains/System.keychain"
+	const windowsDelete = "certutil -f -user -delstore Root ABC123"
+	tests := []struct {
+		name, goos, output string
+		exit               int
+		missingTool        bool
+		canceled           bool
+		wantDelete         string
+		wantErr            bool
+	}{
+		{name: "darwin present", goos: "darwin", output: "SHA-1 hash: abc123\n", wantDelete: darwinDelete},
+		{name: "darwin other certificates", goos: "darwin", output: "SHA-1 hash: FFFF\n"},
+		{name: "darwin empty keychain", goos: "darwin", exit: 44, output: "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.\n"},
+		{name: "darwin missing keychain", goos: "darwin", exit: 50, output: "security: SecKeychainCopySearchList: The specified keychain could not be found.\n", wantErr: true},
+		{name: "darwin unexpected exit", goos: "darwin", exit: 1, output: "The specified item could not be found in the keychain.\n", wantErr: true},
+		{name: "windows present", goos: "windows", wantDelete: windowsDelete},
+		{name: "windows absent", goos: "windows", exit: 1, output: "CertUtil: -store command FAILED: 0x80092004 (-2146885628 CRYPT_E_NOT_FOUND)\n"},
+		{name: "windows access denied", goos: "windows", exit: 1, output: "CertUtil: -store command FAILED: 0x80070005 (WIN32: 5 ERROR_ACCESS_DENIED)\n", wantErr: true},
+		{name: "canceled query", goos: "windows", exit: 1, output: "CRYPT_E_NOT_FOUND\n", canceled: true, wantErr: true},
+		{name: "missing tool", goos: "darwin", missingTool: true, wantErr: true},
 	}
-
-	runner.want(t, []string{"sudo", "security", "delete-certificate", "-Z", "abc123", "/Library/Keychains/System.keychain"})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			original := queryCommand
+			defer func() { queryCommand = original }()
+			queryCommand = func(context.Context, string, ...string) ([]byte, error) {
+				if tt.missingTool {
+					return nil, exec.ErrNotFound
+				}
+				if tt.canceled {
+					cancel()
+				}
+				cmd := exec.Command(os.Args[0], "-test.run=^TestTrustQueryHelper$")
+				cmd.Env = append(os.Environ(), "GOHERE_TRUST_QUERY_OUTPUT="+tt.output, "GOHERE_TRUST_QUERY_EXIT="+strconv.Itoa(tt.exit))
+				return cmd.CombinedOutput()
+			}
+			runner := &recordingRunner{}
+			err := UntrustCA(ctx, tt.goos, runner, "ABC123")
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
+			}
+			var deleted []string
+			for _, command := range runner.commands {
+				deleted = append(deleted, strings.Join(command, " "))
+			}
+			if tt.wantDelete == "" && len(deleted) != 0 || tt.wantDelete != "" && !slices.Equal(deleted, []string{tt.wantDelete}) {
+				t.Fatalf("commands = %q, want delete %q", deleted, tt.wantDelete)
+			}
+		})
+	}
 }
 
-func TestUntrustCAWindowsUsesFingerprint(t *testing.T) {
-	runner := &recordingRunner{}
-
-	if err := UntrustCA(context.Background(), "windows", runner, "abc123"); err != nil {
-		t.Fatal(err)
+func TestTrustQueryHelper(t *testing.T) {
+	exit, ok := os.LookupEnv("GOHERE_TRUST_QUERY_EXIT")
+	if !ok {
+		return
 	}
-
-	runner.want(t, []string{"certutil", "-f", "-user", "-delstore", "Root", "abc123"})
+	fmt.Print(os.Getenv("GOHERE_TRUST_QUERY_OUTPUT"))
+	code, _ := strconv.Atoi(exit)
+	os.Exit(code)
 }
 
 type recordingRunner struct {
@@ -336,4 +383,20 @@ func (r *recordingRunner) want(t *testing.T, commands ...[]string) {
 			}
 		}
 	}
+}
+
+func TestUntrustLinuxCAWithoutAnchorStillRefreshesOrFails(t *testing.T) {
+	simulateLinuxHost(t, fedoraHost)
+	runner := &recordingRunner{}
+	if err := UntrustCA(t.Context(), "linux", runner, "abc", "def"); err != nil {
+		t.Fatal(err)
+	}
+	runner.want(t, []string{"sudo", "update-ca-trust", "extract"})
+
+	simulateLinuxHost(t, linuxHostSpec{})
+	runner = &recordingRunner{}
+	if err := UntrustCA(t.Context(), "linux", runner, "abc"); err == nil {
+		t.Fatal("finished without confirming system trust was refreshed")
+	}
+	runner.want(t)
 }

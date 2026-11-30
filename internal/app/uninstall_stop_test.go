@@ -57,7 +57,7 @@ func (h *stopHarness) runUninstall(t *testing.T, ctx context.Context) uninstallO
 			}
 			return ctx.Err()
 		},
-		UntrustCA: func(context.Context, string) error {
+		UntrustCA: func(context.Context, []string) error {
 			outcome.untrusted = true
 			return nil
 		},
@@ -245,7 +245,7 @@ func TestUninstallChecksCancellationBetweenDestructiveStages(t *testing.T) {
 		ConfigDir:      configDir,
 		CommandRunner:  runner,
 		RemoveUserPath: func(context.Context, string) error { pathRemoved = true; return nil },
-		UntrustCA:      func(context.Context, string) error { untrusted = true; return nil },
+		UntrustCA:      func(context.Context, []string) error { untrusted = true; return nil },
 		RemoveState:    &removeState,
 	})
 

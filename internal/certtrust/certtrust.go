@@ -154,8 +154,8 @@ func rollbackLinuxCA(ctx context.Context, runner CommandRunner, store linuxTrust
 
 // untrustLinuxCA removes only CA files that match fingerprint. Every installed
 // file is verified before any is removed, so a mismatch changes nothing.
-func untrustLinuxCA(ctx context.Context, runner CommandRunner, fingerprint string) error {
-	if fingerprint == "" {
+func untrustLinuxCA(ctx context.Context, runner CommandRunner, fingerprints []string) error {
+	if len(fingerprints) == 0 || slices.Contains(fingerprints, "") {
 		return fmt.Errorf("certificate fingerprint is required")
 	}
 	var installed []string
@@ -163,7 +163,13 @@ func untrustLinuxCA(ctx context.Context, runner CommandRunner, fingerprint strin
 		if !LinuxHost.FileExists(path) {
 			continue
 		}
-		if err := verifyLinuxCA(path, fingerprint); err != nil {
+		var err error
+		for _, fingerprint := range fingerprints {
+			if err = verifyLinuxCA(path, fingerprint); err == nil {
+				break
+			}
+		}
+		if err != nil {
 			return err
 		}
 		installed = append(installed, path)
@@ -180,7 +186,7 @@ func untrustLinuxCA(ctx context.Context, runner CommandRunner, fingerprint strin
 		if removed {
 			return fmt.Errorf("removed the gohere CA file, but %w", err)
 		}
-		return nil
+		return fmt.Errorf("could not refresh system trust after removing the gohere CA: %w", err)
 	}
 	return refreshLinuxTrust(ctx, runner, store)
 }
@@ -189,27 +195,82 @@ type CommandRunner interface {
 	Run(ctx context.Context, command string, args ...string) error
 }
 
-func UntrustCA(ctx context.Context, goos string, runner CommandRunner, fingerprint string) error {
+func UntrustCA(ctx context.Context, goos string, runner CommandRunner, fingerprints ...string) error {
 	if runner == nil {
 		return fmt.Errorf("certificate trust command runner is required")
 	}
-	fingerprint = strings.TrimSpace(fingerprint)
+	for i := range fingerprints {
+		fingerprints[i] = strings.TrimSpace(fingerprints[i])
+	}
 	switch goos {
 	case "linux":
-		return untrustLinuxCA(ctx, runner, fingerprint)
-	case "darwin":
-		if fingerprint == "" {
+		return untrustLinuxCA(ctx, runner, fingerprints)
+	case "darwin", "windows":
+		if len(fingerprints) == 0 || slices.Contains(fingerprints, "") {
 			return fmt.Errorf("certificate fingerprint is required")
 		}
-		return runner.Run(ctx, "sudo", "security", "delete-certificate", "-Z", fingerprint, "/Library/Keychains/System.keychain")
-	case "windows":
-		if fingerprint == "" {
-			return fmt.Errorf("certificate fingerprint is required")
+		for _, fingerprint := range fingerprints {
+			present, err := trustEntryPresent(ctx, goos, fingerprint)
+			if err != nil {
+				return err
+			}
+			if !present {
+				continue
+			}
+			if goos == "darwin" {
+				err = runner.Run(ctx, "sudo", "security", "delete-certificate", "-Z", fingerprint, "/Library/Keychains/System.keychain")
+			} else {
+				err = runner.Run(ctx, "certutil", "-f", "-user", "-delstore", "Root", fingerprint)
+			}
+			if err != nil {
+				return err
+			}
 		}
-		return runner.Run(ctx, "certutil", "-f", "-user", "-delstore", "Root", fingerprint)
+		return nil
 	default:
 		return fmt.Errorf("gohere HTTPS uninstall is not supported on %s yet", goos)
 	}
+}
+
+var queryCommand = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return exec.CommandContext(ctx, name, args...).CombinedOutput()
+}
+
+func trustEntryPresent(ctx context.Context, goos, sha1Hex string) (bool, error) {
+	var output []byte
+	var err error
+	if goos == "darwin" {
+		output, err = queryCommand(ctx, "security", "find-certificate", "-a", "-Z", "/Library/Keychains/System.keychain")
+	} else {
+		output, err = queryCommand(ctx, "certutil", "-user", "-store", "Root", sha1Hex)
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return false, ctxErr
+	}
+	if err == nil {
+		if goos == "windows" {
+			return true, nil
+		}
+		for line := range strings.Lines(string(output)) {
+			if hash, ok := strings.CutPrefix(strings.TrimSpace(line), "SHA-1 hash:"); ok && strings.EqualFold(strings.TrimSpace(hash), sha1Hex) {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && nativeNotFound(goos, exit.ExitCode(), string(output)) {
+		return false, nil
+	}
+	return false, fmt.Errorf("could not check certificate trust for %s: %w: %s", sha1Hex, err, strings.TrimSpace(string(output)))
+}
+
+// errSecItemNotFound: https://developer.apple.com/documentation/security/errsecitemnotfound
+// CRYPT_E_NOT_FOUND: https://learn.microsoft.com/en-us/windows/win32/seccrypto/common-hresult-values
+func nativeNotFound(goos string, exitCode int, output string) bool {
+	if goos == "darwin" {
+		return exitCode == 44 && strings.Contains(output, "The specified item could not be found in the keychain.")
+	}
+	return strings.Contains(output, "CRYPT_E_NOT_FOUND") || strings.Contains(strings.ToLower(output), "0x80092004")
 }
 
 func TrustCA(ctx context.Context, goos string, runner CommandRunner, caPath string) error {

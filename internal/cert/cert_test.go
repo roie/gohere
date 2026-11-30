@@ -727,3 +727,107 @@ func TestEnsureCAGeneratesAndPersistsFingerprint(t *testing.T) {
 		t.Fatalf("trust fingerprint = %q, want uppercase SHA-1 thumbprint", trustFingerprint)
 	}
 }
+
+func TestEnsureCAArchivesTheExactCertificateItReplaces(t *testing.T) {
+	store := Store{StateDir: t.TempDir()}
+	if _, err := store.EnsureCA(); err != nil {
+		t.Fatal(err)
+	}
+	if retired, err := store.RetiredCAs(); err != nil || len(retired) != 0 {
+		t.Fatalf("fresh CA retired = %v, %v; want none", retired, err)
+	}
+	certPath, keyPath, _ := store.caPaths()
+	old, err := os.ReadFile(certPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if needed, err := store.RepairNeeded(); err != nil || needed {
+		t.Fatalf("usable CA repair needed = %v, %v", needed, err)
+	}
+	if err := os.Remove(keyPath); err != nil {
+		t.Fatal(err)
+	}
+	if needed, err := store.RepairNeeded(); err != nil || !needed {
+		t.Fatalf("missing key repair needed = %v, %v; want true", needed, err)
+	}
+	if _, err := store.EnsureCA(); err != nil {
+		t.Fatal(err)
+	}
+	retired, err := store.RetiredCAs()
+	if err != nil || len(retired) != 1 {
+		t.Fatalf("retired = %v, %v; want the replaced CA", retired, err)
+	}
+	archived, err := os.ReadFile(retired[0].Path)
+	if err != nil || !bytes.Equal(archived, old) {
+		t.Fatalf("archive differs from the replaced certificate: %v", err)
+	}
+	if current, _ := os.ReadFile(certPath); bytes.Equal(current, old) {
+		t.Fatal("CA was not replaced")
+	}
+	if needed, err := store.RepairNeeded(); err != nil || !needed {
+		t.Fatalf("pending retired trust repair needed = %v, %v; want true", needed, err)
+	}
+	if err := store.RemoveRetiredCA(retired[0]); err != nil {
+		t.Fatal(err)
+	}
+	if needed, err := store.RepairNeeded(); err != nil || needed {
+		t.Fatalf("after cleanup repair needed = %v, %v; want false", needed, err)
+	}
+}
+
+func TestEnsureCARotatesInsideRenewalWindow(t *testing.T) {
+	store := Store{StateDir: t.TempDir()}
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(7),
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(renewBefore - time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPath, keyPath, fingerprintPath := store.caPaths()
+	for _, err := range []error{
+		writePEMFile(certPath, 0644, "CERTIFICATE", der),
+		writePEMFile(keyPath, 0600, "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(key)),
+		writeRawFile(fingerprintPath, []byte(fingerprint(der)+"\n"), 0644),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if needed, err := store.RepairNeeded(); err != nil || !needed {
+		t.Fatalf("expiring CA repair needed = %v, %v; want true", needed, err)
+	}
+	if _, err := store.EnsureCA(); err != nil {
+		t.Fatal(err)
+	}
+	if retired, err := store.RetiredCAs(); err != nil || len(retired) != 1 || !bytes.Equal(retired[0].DER, der) {
+		t.Fatalf("retired = %v, %v; want the expiring CA", retired, err)
+	}
+}
+
+func TestEnsureCARefusesToReplaceUnidentifiableCertificate(t *testing.T) {
+	store := Store{StateDir: t.TempDir()}
+	certPath, _, _ := store.caPaths()
+	if err := writeRawFile(certPath, []byte("not a certificate"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.EnsureCA(); !errors.Is(err, ErrUnidentifiableCA) {
+		t.Fatalf("err = %v, want ErrUnidentifiableCA", err)
+	}
+	if data, _ := os.ReadFile(certPath); string(data) != "not a certificate" {
+		t.Fatal("unidentifiable certificate was overwritten")
+	}
+	if retired, err := store.RetiredCAs(); err != nil || len(retired) != 0 {
+		t.Fatalf("retired = %v, %v; want none", retired, err)
+	}
+}

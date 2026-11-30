@@ -36,7 +36,15 @@ const (
 	certificateStoreLockTimeout  = 10 * time.Second
 	certificateStoreLockPoll     = 10 * time.Millisecond
 	certificateStoreLockFilename = "certificate-store.lock"
+	retiredDirname               = "retired"
 )
+
+var ErrUnidentifiableCA = errors.New("existing certificate authority certificate cannot be identified")
+
+type RetiredCA struct {
+	Path string
+	DER  []byte
+}
 
 type Store struct {
 	StateDir string
@@ -63,7 +71,7 @@ func (s Store) EnsureCA() (CA, error) {
 	certPath, keyPath, fingerprintPath := s.caPaths()
 	now := time.Now()
 	ca, err := loadValidatedCA(certPath, keyPath, now)
-	if err == nil && ca.Cert.NotAfter.Sub(now) > renewBefore {
+	if err == nil && !renewalDue(ca.Cert, now) {
 		fingerprint := fingerprint(ca.Cert.Raw)
 		if err := writeFileIfChanged(fingerprintPath, []byte(fingerprint+"\n"), 0644); err != nil {
 			return CA{}, err
@@ -96,6 +104,9 @@ func (s Store) EnsureCA() (CA, error) {
 		return CA{}, err
 	}
 	if err := os.MkdirAll(filepath.Dir(certPath), 0700); err != nil {
+		return CA{}, err
+	}
+	if err := s.retireCertLocked(certPath); err != nil {
 		return CA{}, err
 	}
 	if err := writePEMFile(certPath, 0644, "CERTIFICATE", der); err != nil {
@@ -231,6 +242,115 @@ func CanonicalLANHost(host string) (string, error) {
 		return "", fmt.Errorf("invalid LAN hostname %q", host)
 	}
 	return host, nil
+}
+
+func renewalDue(cert *x509.Certificate, now time.Time) bool {
+	return cert.NotAfter.Sub(now) <= renewBefore
+}
+
+func (s Store) retireCertLocked(certPath string) error {
+	data, err := os.ReadFile(certPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	der, err := certificateDER(data)
+	if err != nil {
+		return fmt.Errorf("%w: %s: %v", ErrUnidentifiableCA, certPath, err)
+	}
+	return writeRawFile(filepath.Join(s.StateDir, "ca", retiredDirname, fingerprint(der)+".pem"), data, 0644)
+}
+
+func certificateDER(data []byte) ([]byte, error) {
+	block, rest := pem.Decode(data)
+	if block == nil || block.Type != "CERTIFICATE" || len(bytes.TrimSpace(rest)) != 0 {
+		return nil, errors.New("expected one CERTIFICATE PEM block")
+	}
+	if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+		return nil, err
+	}
+	return block.Bytes, nil
+}
+
+func (s Store) CurrentCertDER() ([]byte, error) {
+	data, err := os.ReadFile(s.CACertPath())
+	if err != nil {
+		return nil, err
+	}
+	der, err := certificateDER(data)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s: %v", ErrUnidentifiableCA, s.CACertPath(), err)
+	}
+	return der, nil
+}
+
+func (s Store) RetiredCAs() ([]RetiredCA, error) {
+	dir := filepath.Join(s.StateDir, "ca", retiredDirname)
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var retired []RetiredCA
+	for _, entry := range entries {
+		if !retiredArchiveName(entry.Name()) {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		der, err := certificateDER(data)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %s: %v", ErrUnidentifiableCA, path, err)
+		}
+		retired = append(retired, RetiredCA{Path: path, DER: der})
+	}
+	return retired, nil
+}
+
+func retiredArchiveName(name string) bool {
+	hexName, ok := strings.CutSuffix(name, ".pem")
+	if !ok || len(hexName) != sha256.Size*2 {
+		return false
+	}
+	_, err := hex.DecodeString(hexName)
+	return err == nil
+}
+
+func (s Store) RemoveRetiredCA(retired RetiredCA) error {
+	unlock, err := s.lock("remove retired certificate authority")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := os.Remove(retired.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func (s Store) RepairNeeded() (bool, error) {
+	unlock, err := s.lock("check certificate authority")
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	now := time.Now()
+	ca, err := s.loadCALocked(now)
+	if err != nil || renewalDue(ca.Cert, now) {
+		return true, nil
+	}
+	retired, err := s.RetiredCAs()
+	if err != nil {
+		return false, err
+	}
+	return len(retired) > 0, nil
 }
 
 func (s Store) caPaths() (certPath, keyPath, fingerprintPath string) {

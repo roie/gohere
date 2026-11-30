@@ -3,6 +3,10 @@ package app
 import (
 	"bufio"
 	"context"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -28,7 +32,7 @@ type UninstallConfig struct {
 	CommandRunner       setup.CommandRunner
 	OpenProcess         func(int) routerProcess
 	Sleep               func(context.Context, time.Duration) error
-	UntrustCA           func(context.Context, string) error
+	UntrustCA           func(context.Context, []string) error
 	RemoveUserPath      func(context.Context, string) error
 	RemoveFirewallRules func(context.Context, string) error
 	RemoveState         *bool
@@ -115,11 +119,11 @@ func UninstallWithConfig(ctx context.Context, stdout io.Writer, cfg UninstallCon
 		cfg.CommandRunner = uninstallRealRunner{}
 	}
 	if cfg.UntrustCA == nil {
-		cfg.UntrustCA = func(ctx context.Context, fingerprint string) error {
+		cfg.UntrustCA = func(ctx context.Context, fingerprints []string) error {
 			if runtime.GOOS == "linux" && detectWSLFunc() {
-				return untrustCAForWSL(ctx, fingerprint)
+				return untrustCAForWSL(ctx, fingerprints[0])
 			}
-			return certtrust.UntrustCA(ctx, runtime.GOOS, cfg.CommandRunner, fingerprint)
+			return certtrust.UntrustCA(ctx, runtime.GOOS, cfg.CommandRunner, fingerprints...)
 		}
 	}
 	if cfg.RemoveUserPath == nil {
@@ -143,7 +147,7 @@ func UninstallWithConfig(ctx context.Context, stdout io.Writer, cfg UninstallCon
 	}
 	// The CA goes first: until it is verified and removed from system trust,
 	// the binary and state stay so a normal uninstall can retry.
-	if err := untrustHTTPSCAIfEnabled(ctx, cfg.StateDir, cfg.UntrustCA); err != nil {
+	if err := untrustHTTPSCA(ctx, cfg.StateDir, cfg.UntrustCA); err != nil {
 		return fmt.Errorf("gohere error: uninstall stopped before removing the gohere binary or state because the certificate authority could not be removed from system trust: %w", err)
 	}
 
@@ -199,7 +203,58 @@ func UninstallWithConfig(ctx context.Context, stdout io.Writer, cfg UninstallCon
 	return nil
 }
 
-func untrustHTTPSCAIfEnabled(ctx context.Context, stateDir string, untrustCA func(context.Context, string) error) error {
+func untrustHTTPSCA(ctx context.Context, stateDir string, untrustCA func(context.Context, []string) error) error {
+	if detectWSLFunc() {
+		return untrustWSLHTTPSCAIfEnabled(ctx, stateDir, untrustCA)
+	}
+	store := localcert.Store{StateDir: stateDir}
+	var certs [][]byte
+	current, err := store.CurrentCertDER()
+	switch {
+	case err == nil:
+		certs = append(certs, current)
+	case errors.Is(err, localcert.ErrUnidentifiableCA):
+		return fmt.Errorf("%w\nRemove the gohere CA you confirm is trusted from system trust, then delete %s and run gohere uninstall again", err, store.CACertPath())
+	case !errors.Is(err, os.ErrNotExist):
+		return err
+	}
+	retired, err := store.RetiredCAs()
+	if err != nil {
+		return err
+	}
+	for _, ca := range retired {
+		certs = append(certs, ca.DER)
+	}
+	if len(certs) > 0 {
+		fingerprints := make([]string, len(certs))
+		for i, der := range certs {
+			fingerprints[i] = trustFingerprint(der)
+		}
+		if err := untrustCA(ctx, fingerprints); err != nil {
+			return err
+		}
+	}
+	for _, ca := range retired {
+		if err := store.RemoveRetiredCA(ca); err != nil {
+			return err
+		}
+	}
+	if !exists(filepath.Join(stateDir, appconfig.Filename)) {
+		return nil
+	}
+	return appconfig.Save(stateDir, appconfig.Config{HTTPS: false})
+}
+
+func trustFingerprint(der []byte) string {
+	if runtime.GOOS == "linux" {
+		sum := sha256.Sum256(der)
+		return hex.EncodeToString(sum[:])
+	}
+	sum := sha1.Sum(der)
+	return strings.ToUpper(hex.EncodeToString(sum[:]))
+}
+
+func untrustWSLHTTPSCAIfEnabled(ctx context.Context, stateDir string, untrustCA func(context.Context, []string) error) error {
 	cfg, err := appconfig.Load(stateDir)
 	if err != nil {
 		return err
@@ -207,24 +262,16 @@ func untrustHTTPSCAIfEnabled(ctx context.Context, stateDir string, untrustCA fun
 	if !cfg.HTTPS {
 		return nil
 	}
-	fingerprint, err := caUntrustFingerprint(stateDir)
+	fingerprint, err := localcert.Store{StateDir: stateDir}.TrustFingerprint()
 	if err != nil {
 		return err
 	}
-	if err := untrustCA(ctx, fingerprint); err != nil {
+	if err := untrustCA(ctx, []string{fingerprint}); err != nil {
 		return err
 	}
 	// A retry after a later failure must not untrust again: deleting an
-	// already removed certificate fails on macOS and Windows.
+	// already removed certificate fails on Windows.
 	return appconfig.Save(stateDir, appconfig.Config{HTTPS: false})
-}
-
-func caUntrustFingerprint(stateDir string) (string, error) {
-	store := localcert.Store{StateDir: stateDir}
-	if runtime.GOOS == "linux" && !detectWSLFunc() {
-		return store.Fingerprint()
-	}
-	return store.TrustFingerprint()
 }
 
 func shouldRemoveStateFromAnswer(answer string) bool {

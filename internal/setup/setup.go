@@ -2,6 +2,9 @@ package setup
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -9,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 
 	localcert "github.com/roie/gohere/internal/cert"
 	"github.com/roie/gohere/internal/certtrust"
@@ -39,6 +43,7 @@ type Config struct {
 	SystemdAvailable bool
 	HTTPS            bool
 	TrustCA          func(context.Context, string) error
+	UntrustCA        func(context.Context, string) error
 	EnsureUserPath   func(context.Context, string) error
 }
 
@@ -220,8 +225,14 @@ func enableHTTPSIfRequested(ctx context.Context, cfg Config, goos string) error 
 		return nil
 	}
 	progressf(cfg.Progress, "Setting up HTTPS certificates...\n")
+	if err := appconfig.Save(cfg.StateDir, appconfig.Config{HTTPS: false}); err != nil {
+		return err
+	}
 	store := localcert.Store{StateDir: cfg.StateDir}
 	if _, err := store.EnsureCA(); err != nil {
+		if errors.Is(err, localcert.ErrUnidentifiableCA) {
+			return unidentifiableCAError(goos, store.CACertPath(), err)
+		}
 		return err
 	}
 	trustCA := cfg.TrustCA
@@ -234,7 +245,48 @@ func enableHTTPSIfRequested(ctx context.Context, cfg Config, goos string) error 
 	if err := trustCA(ctx, store.CACertPath()); err != nil {
 		return err
 	}
+	if err := removeRetiredTrust(ctx, cfg, goos, store); err != nil {
+		return err
+	}
 	return appconfig.Save(cfg.StateDir, appconfig.Config{HTTPS: true})
+}
+
+func removeRetiredTrust(ctx context.Context, cfg Config, goos string, store localcert.Store) error {
+	retired, err := store.RetiredCAs()
+	if err != nil {
+		return err
+	}
+	untrustCA := cfg.UntrustCA
+	if untrustCA == nil {
+		untrustCA = func(ctx context.Context, fingerprint string) error {
+			return certtrust.UntrustCA(ctx, goos, cfg.CommandRunner, fingerprint)
+		}
+	}
+	for _, ca := range retired {
+		if goos != "linux" {
+			sum := sha1.Sum(ca.DER)
+			if err := untrustCA(ctx, strings.ToUpper(hex.EncodeToString(sum[:]))); err != nil {
+				return fmt.Errorf("gohere error: the previous gohere certificate authority is still trusted and could not be removed: %w\nRun gohere setup again to retry.", err)
+			}
+		}
+		if err := store.RemoveRetiredCA(ca); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func unidentifiableCAError(goos, caPath string, cause error) error {
+	var steps string
+	switch goos {
+	case "linux":
+		steps = "Check " + certtrust.InstalledLinuxCAPath() + ": if it is the gohere CA you trusted, remove that file and refresh system trust.\n"
+	case "darwin":
+		steps = "In Keychain Access, System keychain, find \"gohere local development CA\" entries and remove only the ones you confirm gohere installed.\n"
+	default:
+		steps = "In certmgr.msc, Current User > Trusted Root Certification Authorities, find \"gohere local development CA\" entries and remove only the ones you confirm gohere installed.\n"
+	}
+	return fmt.Errorf("gohere error: %w.\nThe certificate it replaced may still be trusted, and gohere can no longer identify it.\n%sThen delete %s and run gohere setup again.", cause, steps, caPath)
 }
 
 func progressf(w io.Writer, format string, args ...any) {
