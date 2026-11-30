@@ -1393,6 +1393,8 @@ func applyRunRouter(plan *RunPlan, rr runRouter) {
 	}
 	if rr.OwnerEnv == "wsl" {
 		plan.Env = applyWSLTrustEnvironment(plan.Env, router.DefaultStateDir())
+	} else {
+		plan.Env = appendMissingEnv(plan.Env, nodeCAEnv(router.DefaultStateDir()))
 	}
 }
 
