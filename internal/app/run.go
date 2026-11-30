@@ -70,7 +70,8 @@ var (
 	chooseFreePortForHostFunc = runner.ChooseFreePortForHost
 )
 
-const routerStartTimeout = 10 * time.Second
+var routerStartTimeout = 10 * time.Second
+
 const AutoURLScheme = "auto"
 
 var (
@@ -1882,10 +1883,17 @@ func promptAndRunSetup(ctx context.Context, out io.Writer, health func(context.C
 	if err := setupFunc(ctx); err != nil {
 		return err
 	}
+	if err := waitForSetupRouter(ctx, health); err != nil {
+		return err
+	}
+	fmt.Fprintln(out)
+	return nil
+}
+
+func waitForSetupRouter(ctx context.Context, health func(context.Context) error) error {
 	if err := waitForRouterHealth(ctx, health, routerStartTimeout); err != nil {
 		return fmt.Errorf("gohere setup finished, but the service is still not reachable: %w", err)
 	}
-	fmt.Fprintln(out)
 	return nil
 }
 
@@ -3186,7 +3194,17 @@ func Setup(ctx context.Context) error {
 			return err
 		}
 	}
-	return setupFunc(ctx)
+	if err := setupFunc(ctx); err != nil {
+		return err
+	}
+	if detectWSLFunc() {
+		return nil
+	}
+	health := routerHealthFunc
+	if client, err := defaultAdminClientFunc(); err == nil {
+		health = client.Health
+	}
+	return waitForSetupRouter(ctx, health)
 }
 
 func projectDir(packagePath string) string {
