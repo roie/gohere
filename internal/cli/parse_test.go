@@ -425,6 +425,14 @@ func TestParseServiceRejectsUnknownSubcommand(t *testing.T) {
 	}
 }
 
+func TestParseServiceRejectsExtraArguments(t *testing.T) {
+	_, err := Parse([]string{"gohere", "service", "run", "--verbose"})
+	want := "gohere error: unexpected argument \"--verbose\" for service run\nTry:\n  gohere service stop"
+	if err == nil || err.Error() != want {
+		t.Fatalf("error = %v, want %q", err, want)
+	}
+}
+
 func TestCleanIsParsedAsScript(t *testing.T) {
 	cmd, err := Parse([]string{"gohere", "clean"})
 	if err != nil {

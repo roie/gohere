@@ -333,8 +333,8 @@ func parseService(args []string) (Command, error) {
 	if helpRequested(rest) {
 		return helpCommand("service " + subcommand), nil
 	}
-	if verboseRequested(rest) || openRequested(rest) || len(rest) > 0 {
-		return Command{}, fmt.Errorf("gohere error: unknown service command %q\nTry:\n  gohere service stop", subcommand)
+	if len(rest) > 0 {
+		return Command{}, fmt.Errorf("gohere error: unexpected argument %q for service %s\nTry:\n  gohere service stop", rest[0], subcommand)
 	}
 	switch subcommand {
 	case "stop":

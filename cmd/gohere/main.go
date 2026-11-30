@@ -186,6 +186,7 @@ Examples:
 Flags:
   --open, -o        open the URL in your browser
   --live            auto-refresh static pages when files change
+  --http            keep this route on http://
   --as NAME         use NAME.localhost for this run
   --share=lan       share this route on the local network
   --verbose         show target, command, and service details
