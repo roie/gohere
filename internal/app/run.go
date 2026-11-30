@@ -1839,6 +1839,9 @@ func (w *linePrefixWriter) Write(p []byte) (int, error) {
 
 func ensureRouter(ctx context.Context, out io.Writer, health func(context.Context) error, requireHTTPSSetup bool) error {
 	if err := health(ctx); err == nil && !requireHTTPSSetup {
+		if installedServiceOutdatedFunc() {
+			fmt.Fprint(out, outdatedServiceNotice)
+		}
 		return nil
 	} else if err == nil && requireHTTPSSetup {
 		return promptAndRunSetup(ctx, out, health, true)
@@ -3162,6 +3165,11 @@ func stableBinaryName(goos string) string {
 }
 
 func Setup(ctx context.Context) error {
+	if installedServiceOutdatedFunc() {
+		if err := serviceStopFunc(ctx); err != nil {
+			return err
+		}
+	}
 	return setupFunc(ctx)
 }
 
