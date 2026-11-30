@@ -1,6 +1,9 @@
 package cli
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParseDefaultRun(t *testing.T) {
 	cmd, err := Parse([]string{"gohere"})
@@ -497,6 +500,26 @@ func TestParseHelpAfterFixedCommandWithOtherFlags(t *testing.T) {
 	}
 	if cmd.Kind != CommandHelp || cmd.HelpTopic != "doctor" {
 		t.Fatalf("Parse doctor --verbose --help = %#v", cmd)
+	}
+}
+
+func TestParseRejectsOptionsBeforeFixedCommand(t *testing.T) {
+	for _, args := range [][]string{
+		{"--verbose", "list"},
+		{"--open", "doctor"},
+		{"--http", "list"},
+		{":5173", "stop"},
+		{"--as", "x", "uninstall"},
+		{"--live", "setup"},
+		{"--share=lan", "service", "stop"},
+		{"--port-flag", "--listen", "stop", "--all"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			_, err := Parse(append([]string{"gohere"}, args...))
+			if err == nil || !strings.Contains(err.Error(), "after the command") {
+				t.Fatalf("error = %v, want options-after-command error", err)
+			}
+		})
 	}
 }
 

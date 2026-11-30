@@ -67,6 +67,11 @@ func Parse(args []string) (Command, error) {
 			return Command{}, parseError("+PORT cannot be combined with a command")
 		}
 
+		afterOptions := len(rest) < len(args)-2
+		if afterOptions && !sawScript && isFixedCommand(arg) {
+			return Command{}, parseError("options must come after the command: gohere " + arg + " [options]")
+		}
+
 		switch arg {
 		case "--":
 			if cmd.Connect {
@@ -232,6 +237,15 @@ func Parse(args []string) (Command, error) {
 		return Command{}, err
 	}
 	return cmd, nil
+}
+
+func isFixedCommand(arg string) bool {
+	switch arg {
+	case "list", "stop", "prune", "doctor", "service", "setup", "uninstall":
+		return true
+	default:
+		return false
+	}
 }
 
 func validateMultiRun(cmd Command) error {
