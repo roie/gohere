@@ -205,13 +205,10 @@ func InjectPortArgsForHost(command string, port int, portFlag string, host strin
 	if host == "" {
 		host = "127.0.0.1"
 	}
-	if HasExplicitHostFlag(command) {
-		return nil
-	}
-
+	explicitHost := HasExplicitHostFlag(command)
 	tool := firstCommandWord(command)
 	if HasExplicitPortFlag(command) {
-		if supportsExplicitHostArg(tool, command) && !isLoopbackHost(host) {
+		if !explicitHost && supportsExplicitHostArg(tool, command) && !isLoopbackHost(host) {
 			return []string{"--", "--host", host}
 		}
 		return nil
@@ -222,16 +219,20 @@ func InjectPortArgsForHost(command string, port int, portFlag string, host strin
 		return []string{"--", portFlag, portValue}
 	}
 
+	args := []string{"--"}
+	if !explicitHost {
+		args = append(args, "--host", host)
+	}
 	switch {
 	case isViteLikeTool(tool, command):
 		// Vite-like tools get --strictPort because gohere already selected a free port.
-		return []string{"--", "--host", host, "--port", portValue, "--strictPort"}
+		return append(args, "--port", portValue, "--strictPort")
 	case tool == "next":
 		return []string{"--", "-p", portValue}
 	case tool == "rsbuild" && supportsExplicitHostArg(tool, command):
-		return []string{"--", "--host", host, "--port", portValue, "--strict-port"}
+		return append(args, "--port", portValue, "--strict-port")
 	case supportsExplicitHostArg(tool, command):
-		return []string{"--", "--host", host, "--port", portValue}
+		return append(args, "--port", portValue)
 	case tool == "wrangler":
 		return []string{"--", "--port", portValue}
 	default:

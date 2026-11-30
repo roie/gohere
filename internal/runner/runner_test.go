@@ -132,6 +132,8 @@ func TestInjectPortArgs(t *testing.T) {
 		{"vite", "vite --clearScreen false", "", []string{"--", "--host", "127.0.0.1", "--port", "49231", "--strictPort"}},
 		{"svelte kit", "svelte-kit dev", "", []string{"--", "--host", "127.0.0.1", "--port", "49231", "--strictPort"}},
 		{"astro", "astro dev", "", []string{"--", "--host", "127.0.0.1", "--port", "49231", "--strictPort"}},
+		{"astro explicit host", "astro dev --host 127.0.0.1", "", []string{"--", "--port", "49231", "--strictPort"}},
+		{"vite explicit hostname", "vite --hostname=localhost", "", []string{"--", "--port", "49231", "--strictPort"}},
 		{"vp like", "vp dev", "", []string{"--", "--host", "127.0.0.1", "--port", "49231", "--strictPort"}},
 		{"next", "next dev", "", []string{"--", "-p", "49231"}},
 		{"nuxt", "nuxt dev", "", []string{"--", "--host", "127.0.0.1", "--port", "49231"}},
@@ -193,8 +195,12 @@ func TestAdditionalAdaptersRespectExplicitFlags(t *testing.T) {
 			if got := InjectPortArgs(command+" --port 3000", 49231, ""); got != nil {
 				t.Fatalf("explicit port should win, got %#v", got)
 			}
-			if got := InjectPortArgs(command+" --host localhost", 49231, ""); got != nil {
-				t.Fatalf("explicit host should win, got %#v", got)
+			wantPort := []string{"--", "--port", "49231"}
+			if strings.HasPrefix(command, "rsbuild") {
+				wantPort = append(wantPort, "--strict-port")
+			}
+			if got := InjectPortArgs(command+" --host localhost", 49231, ""); !sameStrings(got, wantPort) {
+				t.Fatalf("explicit host should preserve port injection, got %#v, want %#v", got, wantPort)
 			}
 			got := InjectPortArgsForHost(command+" --port 3000", 49231, "", "0.0.0.0")
 			want := []string{"--", "--host", "0.0.0.0"}
