@@ -1289,6 +1289,9 @@ func TestEnsureRouterSetupFailureWrapsHealthError(t *testing.T) {
 		promptInput = oldPromptInput
 		startInstalledRouterFunc = oldStartInstalledRouter
 	}()
+	oldTimeout := routerStartTimeout
+	t.Cleanup(func() { routerStartTimeout = oldTimeout })
+	routerStartTimeout = 50 * time.Millisecond
 
 	setupFunc = func(ctx context.Context) error {
 		return nil
