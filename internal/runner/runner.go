@@ -448,16 +448,35 @@ func waitForChosenPort(result *Result, detected <-chan int, done <-chan struct{}
 func streamAndScan(r io.Reader, w io.Writer, detected chan<- int, wg *sync.WaitGroup) {
 	defer wg.Done()
 
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
-	for scanner.Scan() {
-		line := scanner.Text()
-		io.WriteString(w, line+"\n")
-		if port, ok := DetectPortFromOutput(line); ok {
-			select {
-			case detected <- port:
-			default:
+	reader := bufio.NewReaderSize(r, 64*1024)
+	var line []byte
+	oversized := false
+	for {
+		chunk, err := reader.ReadSlice('\n')
+		_, _ = w.Write(chunk)
+		if !oversized {
+			if len(line)+len(chunk) <= 1024*1024 {
+				line = append(line, chunk...)
+			} else {
+				line = line[:0]
+				oversized = true
 			}
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if !oversized {
+			if port, ok := DetectPortFromOutput(string(line)); ok {
+				select {
+				case detected <- port:
+				default:
+				}
+			}
+		}
+		line = line[:0]
+		oversized = false
+		if err != nil {
+			return
 		}
 	}
 }
