@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/roie/gohere/internal/admin"
 	"github.com/roie/gohere/internal/router"
 )
 
@@ -86,7 +87,7 @@ func TestPendingReservationLeaseHandoffJoinsRenewal(t *testing.T) {
 		}
 		return nil
 	}}
-	stopActive := startReservationLease(ctx, active, "run", refs, io.Discard)
+	stopActive := startReservationLease(ctx, func(error) {}, active, "run", refs, io.Discard)
 	defer stopActive()
 	joined := make(chan error, 1)
 	go func() { joined <- stop() }()
@@ -143,4 +144,46 @@ func TestPendingReservationLeaseSkipsReusedRoutes(t *testing.T) {
 	if ctx.Err() != nil {
 		t.Fatal("reused-only launch was canceled")
 	}
+}
+
+func TestReservationLeaseStopsRunWhenEveryRouteIsLost(t *testing.T) {
+	original := routeLeaseInterval
+	routeLeaseInterval = time.Millisecond
+	defer func() { routeLeaseInterval = original }()
+	refs := []router.RouteRef{{ID: "web", Generation: 1}, {ID: "api", Generation: 1}}
+	for name, renewErr := range map[string]error{
+		"routes removed": router.ErrRouteRefMismatch,
+		"token replaced": admin.ErrUnauthorized,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, stopRun := context.WithCancelCause(t.Context())
+			client := pendingLeaseClient{renew: func(context.Context, string, []router.RouteRef) error { return renewErr }}
+			stop := startReservationLease(ctx, stopRun, client, "run", refs, io.Discard)
+			defer stop()
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Second):
+				t.Fatal("losing every route did not stop the run")
+			}
+			if err := routeLostCause(ctx, errors.New("process killed")); !errors.Is(err, errRouteLost) {
+				t.Fatalf("run error = %v, want route-lost explanation", err)
+			}
+		})
+	}
+}
+
+func TestReservationLeaseKeepsRunWhileRouterIsUnreachable(t *testing.T) {
+	original := routeLeaseInterval
+	routeLeaseInterval = time.Millisecond
+	defer func() { routeLeaseInterval = original }()
+	var calls atomic.Int32
+	client := pendingLeaseClient{renew: func(context.Context, string, []router.RouteRef) error {
+		calls.Add(1)
+		return errors.New("connect: connection refused")
+	}}
+	stop := startReservationLease(t.Context(), func(cause error) { t.Errorf("unreachable router stopped the run: %v", cause) }, client, "run", []router.RouteRef{{ID: "web", Generation: 1}}, io.Discard)
+	for calls.Load() < 3 {
+		time.Sleep(time.Millisecond)
+	}
+	stop()
 }

@@ -40,6 +40,8 @@ func runPlannedSingle(ctx context.Context, cmd cli.Command, plan RunPlan, client
 		}
 		return err
 	}
+	ctx, stopRun := context.WithCancelCause(ctx)
+	defer stopRun(nil)
 	ctx, cancelStartup := context.WithCancel(ctx)
 	defer cancelStartup()
 	stopPending := startPendingReservationLease(ctx, cancelStartup, lifecycleClient, runID, reservation.PendingRefs())
@@ -165,7 +167,7 @@ func runPlannedSingle(ctx context.Context, cmd cli.Command, plan RunPlan, client
 		return err
 	}
 	activated = true
-	stopLease := startReservationLease(ctx, lifecycleClient, runID, pendingRefs, stderr)
+	stopLease := startReservationLease(ctx, stopRun, lifecycleClient, runID, pendingRefs, stderr)
 	defer stopLease()
 	if err := stopPending(); err != nil {
 		return err
@@ -179,7 +181,7 @@ func runPlannedSingle(ctx context.Context, cmd cli.Command, plan RunPlan, client
 	}
 	printLANShare(stdout, lanShare)
 	startLiveOutput(liveStdout, liveStderr, cmd.Verbose)
-	return result.Wait()
+	return routeLostCause(ctx, result.Wait())
 }
 
 var activationProcess = func(ref router.RouteRef, pid int) (router.RouteProcess, error) {
@@ -201,6 +203,9 @@ func waitForStaticRoute(ctx context.Context, client routeLifecycleClient, runID 
 			if err := client.RenewRoutes(ctx, runID, refs); err != nil {
 				if routeRefMismatch(err) {
 					return nil
+				}
+				if errors.Is(err, admin.ErrUnauthorized) {
+					return errRouteLost
 				}
 				if stderr != nil {
 					fmt.Fprintf(stderr, "gohere warning: could not renew route lease: %v\n", err)
@@ -302,7 +307,16 @@ func releaseReservationError(ctx context.Context, client routeLifecycleClient, r
 	return cause
 }
 
-func startReservationLease(ctx context.Context, client routeLifecycleClient, runID string, refs []router.RouteRef, stderr io.Writer) func() {
+var errRouteLost = errors.New("gohere error: the gohere service no longer has this route (it was removed, replaced, or the service was reset), so the server was stopped. Run gohere again to restore it.")
+
+func routeLostCause(ctx context.Context, err error) error {
+	if cause := context.Cause(ctx); errors.Is(cause, errRouteLost) {
+		return cause
+	}
+	return err
+}
+
+func startReservationLease(ctx context.Context, stopRun context.CancelCauseFunc, client routeLifecycleClient, runID string, refs []router.RouteRef, stderr io.Writer) func() {
 	leaseCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	var once sync.Once
@@ -316,10 +330,22 @@ func startReservationLease(ctx context.Context, client routeLifecycleClient, run
 				return
 			case <-ticker.C:
 				var renewErrors []error
+				missing := 0
 				for _, ref := range refs {
-					if err := client.RenewRoutes(leaseCtx, runID, []router.RouteRef{ref}); err != nil && !routeRefMismatch(err) {
+					err := client.RenewRoutes(leaseCtx, runID, []router.RouteRef{ref})
+					switch {
+					case err == nil:
+					case routeRefMismatch(err):
+						missing++
+					case errors.Is(err, admin.ErrUnauthorized):
+						missing = len(refs)
+					default:
 						renewErrors = append(renewErrors, err)
 					}
+				}
+				if len(refs) > 0 && missing >= len(refs) && leaseCtx.Err() == nil {
+					stopRun(errRouteLost)
+					return
 				}
 				if err := errors.Join(renewErrors...); err != nil && stderr != nil {
 					fmt.Fprintf(stderr, "gohere warning: could not renew route lease: %v\n", err)

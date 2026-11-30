@@ -2023,7 +2023,7 @@ func TestGroupedCleanupDeletesRemainingSiblingAfterExplicitStop(t *testing.T) {
 	oldInterval := routeLeaseInterval
 	routeLeaseInterval = time.Millisecond
 	defer func() { routeLeaseInterval = oldInterval }()
-	stopLease := startReservationLease(t.Context(), admin, "group", refs, io.Discard)
+	stopLease := startReservationLease(t.Context(), func(cause error) { t.Errorf("partial route loss stopped the group: %v", cause) }, admin, "group", refs, io.Discard)
 	deadline := time.Now().Add(time.Second)
 	for {
 		admin.mu.Lock()
@@ -2068,7 +2068,7 @@ func TestRegisterRouteCleanupCannotDeleteReplacementGeneration(t *testing.T) {
 	admin := &recordingAdminClient{}
 	plan := RunPlan{Host: "app.localhost", Name: "app", CWD: t.TempDir(), URLScheme: "http"}
 	var stderr strings.Builder
-	cleanup, err := registerRoute(context.Background(), admin, cli.Command{Kind: cli.CommandRun, Script: "dev"}, plan, 3000, os.Getpid(), io.Discard, &stderr)
+	cleanup, err := registerRoute(context.Background(), func(error) {}, admin, cli.Command{Kind: cli.CommandRun, Script: "dev"}, plan, 3000, os.Getpid(), io.Discard, &stderr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2095,7 +2095,7 @@ func TestRegisterRouteCleanupLogsDeleteError(t *testing.T) {
 		URLScheme: "http",
 	}
 	var stdout, stderr strings.Builder
-	cleanup, err := registerRoute(context.Background(), admin, cli.Command{Kind: cli.CommandRun, Script: "dev"}, plan, 3000, os.Getpid(), &stdout, &stderr)
+	cleanup, err := registerRoute(context.Background(), func(error) {}, admin, cli.Command{Kind: cli.CommandRun, Script: "dev"}, plan, 3000, os.Getpid(), &stdout, &stderr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2124,7 +2124,7 @@ func TestRegisterRoutePersistsWSLNamespaceIdentityAndBothTargets(t *testing.T) {
 		LinuxUser:       "alice",
 		RunnerID:        "runner-1",
 	}
-	cleanup, err := registerRoute(t.Context(), admin, cli.Command{Kind: cli.CommandRun, Script: "dev"}, plan, 5173, os.Getpid(), io.Discard, io.Discard)
+	cleanup, err := registerRoute(t.Context(), func(error) {}, admin, cli.Command{Kind: cli.CommandRun, Script: "dev"}, plan, 5173, os.Getpid(), io.Discard, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2148,7 +2148,7 @@ func TestRegisterRouteStartsCleanupWhenContextIsCanceled(t *testing.T) {
 		OwnerInstance: "owner-1",
 		RunnerID:      "runner-1",
 	}
-	cleanup, err := registerRoute(ctx, admin, cli.Command{Kind: cli.CommandRun, Script: "dev"}, plan, 5173, os.Getpid(), io.Discard, io.Discard)
+	cleanup, err := registerRoute(ctx, func(error) {}, admin, cli.Command{Kind: cli.CommandRun, Script: "dev"}, plan, 5173, os.Getpid(), io.Discard, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2192,7 +2192,7 @@ func TestRegisterRouteRefusesUnreachableWindowsToWSLTarget(t *testing.T) {
 		RunnerID:        "runner-1",
 	}
 
-	_, err := registerRoute(t.Context(), admin, cli.Command{Kind: cli.CommandRun, Script: "dev"}, plan, 5173, os.Getpid(), io.Discard, io.Discard)
+	_, err := registerRoute(t.Context(), func(error) {}, admin, cli.Command{Kind: cli.CommandRun, Script: "dev"}, plan, 5173, os.Getpid(), io.Discard, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "Windows cannot reach WSL target") {
 		t.Fatalf("error = %v", err)
 	}
@@ -2224,7 +2224,7 @@ func TestRegisterRouteWaitsForWindowsToReachStartingWSLTarget(t *testing.T) {
 		OwnerInstance:   "owner-1",
 		RunnerID:        "runner-1",
 	}
-	cleanup, err := registerRoute(t.Context(), admin, cli.Command{Kind: cli.CommandRun, Script: "dev"}, plan, 5173, os.Getpid(), io.Discard, io.Discard)
+	cleanup, err := registerRoute(t.Context(), func(error) {}, admin, cli.Command{Kind: cli.CommandRun, Script: "dev"}, plan, 5173, os.Getpid(), io.Discard, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2310,7 +2310,7 @@ func TestReservationLeaseRenewsNativeRouteByIdentity(t *testing.T) {
 	routeLeaseInterval = time.Millisecond
 	defer func() { routeLeaseInterval = oldInterval }()
 	client := &recordingAdminClient{}
-	stop := startReservationLease(t.Context(), client, "native-run", []router.RouteRef{{ID: "native", Generation: 1}}, io.Discard)
+	stop := startReservationLease(t.Context(), func(error) {}, client, "native-run", []router.RouteRef{{ID: "native", Generation: 1}}, io.Discard)
 	defer stop()
 	deadline := time.Now().Add(time.Second)
 	for {
@@ -2336,7 +2336,7 @@ func TestRegisterRouteCleanupTimeoutUsesActionableWarning(t *testing.T) {
 		URLScheme: "http",
 	}
 	var stdout, stderr strings.Builder
-	cleanup, err := registerRoute(context.Background(), admin, cli.Command{Kind: cli.CommandRun, Script: "dev"}, plan, 3000, os.Getpid(), &stdout, &stderr)
+	cleanup, err := registerRoute(context.Background(), func(error) {}, admin, cli.Command{Kind: cli.CommandRun, Script: "dev"}, plan, 3000, os.Getpid(), &stdout, &stderr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2363,7 +2363,7 @@ func TestRegisterRouteCleanupSuppressesWarningWhenTimedOutDeleteRemovedRoute(t *
 		URLScheme: "http",
 	}
 	var stdout, stderr strings.Builder
-	cleanup, err := registerRoute(context.Background(), admin, cli.Command{Kind: cli.CommandRun, Script: "dev"}, plan, 3000, os.Getpid(), &stdout, &stderr)
+	cleanup, err := registerRoute(context.Background(), func(error) {}, admin, cli.Command{Kind: cli.CommandRun, Script: "dev"}, plan, 3000, os.Getpid(), &stdout, &stderr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2393,7 +2393,7 @@ func TestRegisterRouteCleanupSuppressesWarningWhenTimedOutDeleteCompletesAfterCh
 		URLScheme: "http",
 	}
 	var stdout, stderr strings.Builder
-	cleanup, err := registerRoute(context.Background(), admin, cli.Command{Kind: cli.CommandRun, Script: "dev"}, plan, 3000, os.Getpid(), &stdout, &stderr)
+	cleanup, err := registerRoute(context.Background(), func(error) {}, admin, cli.Command{Kind: cli.CommandRun, Script: "dev"}, plan, 3000, os.Getpid(), &stdout, &stderr)
 	if err != nil {
 		t.Fatal(err)
 	}

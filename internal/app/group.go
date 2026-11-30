@@ -98,6 +98,8 @@ func runPlannedGroup(ctx context.Context, cmdVerbose bool, items []multiRunItem,
 		return err
 	}
 	pendingRefs := reservation.PendingRefs()
+	ctx, stopRun := context.WithCancelCause(ctx)
+	defer stopRun(nil)
 	ctx, cancelStartup := context.WithCancel(ctx)
 	defer cancelStartup()
 	stopPending := startPendingReservationLease(ctx, cancelStartup, lifecycleClient, runID, pendingRefs)
@@ -243,7 +245,7 @@ func runPlannedGroup(ctx context.Context, cmdVerbose bool, items []multiRunItem,
 		}
 		activated = true
 	}
-	stopLease := startReservationLease(ctx, lifecycleClient, runID, pendingRefs, stderr)
+	stopLease := startReservationLease(ctx, stopRun, lifecycleClient, runID, pendingRefs, stderr)
 	defer stopLease()
 	if err := stopPending(); err != nil {
 		return err
@@ -257,7 +259,7 @@ func runPlannedGroup(ctx context.Context, cmdVerbose bool, items []multiRunItem,
 			startLiveOutput(outputs[i].stdout, outputs[i].stderr, cmdVerbose)
 		}
 	}
-	return waitForMulti(ctx, items)
+	return routeLostCause(ctx, waitForMulti(ctx, items))
 }
 
 func replayGroupStartupOutput(item multiRunItem, output groupOutput, stderr io.Writer) {

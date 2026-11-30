@@ -27,7 +27,7 @@ func routeRefMismatch(err error) bool {
 	return errors.Is(err, router.ErrRouteRefMismatch) || strings.Contains(err.Error(), "route identity does not match") || strings.Contains(err.Error(), "409 Conflict")
 }
 
-func registerDetectedRouteLifecycle(ctx context.Context, adminClient adminClient, lifecycleClient routeLifecycleClient, cmd cli.Command, plan RunPlan, port, pid int, stdout, stderr io.Writer) (func(), error) {
+func registerDetectedRouteLifecycle(ctx context.Context, stopRun context.CancelCauseFunc, adminClient adminClient, lifecycleClient routeLifecycleClient, cmd cli.Command, plan RunPlan, port, pid int, stdout, stderr io.Writer) (func(), error) {
 	plan.Port = port
 	candidate := routeReservationForPlan(cmd, plan)
 	runID, err := newRunID()
@@ -77,7 +77,7 @@ func registerDetectedRouteLifecycle(ctx context.Context, adminClient adminClient
 	plan.Host = route.Host
 	plan.Name = route.Name
 	service := resolvedService{Plan: plan, Route: route, Ref: route.Ref(), ServiceKey: serviceDiscoveryEnvKey(plan.Name), PublicURL: resolvedPublicURL(plan, route)}
-	stopLease := startReservationLease(ctx, lifecycleClient, runID, refs, stderr)
+	stopLease := startReservationLease(ctx, stopRun, lifecycleClient, runID, refs, stderr)
 	lanShare, err := createLANShare(ctx, adminClient, cmd, route.Ref(), stderr)
 	if err != nil {
 		stopLease()

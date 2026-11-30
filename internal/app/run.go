@@ -364,12 +364,14 @@ func Run(ctx context.Context, cmd cli.Command, cwd string, stdout, stderr io.Wri
 		return err
 	}
 
+	ctx, stopRun := context.WithCancelCause(ctx)
+	defer stopRun(nil)
 	if cmd.Connect {
 		if err := ensureRunRouter(); err != nil {
 			return err
 		}
 		applyPublicURLScheme(&plan, cmd)
-		cleanup, err := registerRoute(ctx, adminClient, cmd, plan, plan.Port, 0, stdout, stderr)
+		cleanup, err := registerRoute(ctx, stopRun, adminClient, cmd, plan, plan.Port, 0, stdout, stderr)
 		if errors.Is(err, errTargetUnreachable) {
 			return connectUnreachableError(plan)
 		}
@@ -378,7 +380,7 @@ func Run(ctx context.Context, cmd cli.Command, cwd string, stdout, stderr io.Wri
 		}
 		defer cleanup()
 		<-ctx.Done()
-		return nil
+		return routeLostCause(ctx, nil)
 	}
 
 	if classifyRunIntent(cmd, plan) == runIntentPlanned {
@@ -431,13 +433,13 @@ func Run(ctx context.Context, cmd cli.Command, cwd string, stdout, stderr io.Wri
 	}
 	applyPublicURLScheme(&plan, cmd)
 
-	cleanup, err := registerRoute(ctx, adminClient, cmd, plan, result.Port, result.PID(), stdout, stderr)
+	cleanup, err := registerRoute(ctx, stopRun, adminClient, cmd, plan, result.Port, result.PID(), stdout, stderr)
 	if err != nil {
 		return err
 	}
 	defer cleanup()
 	startLiveOutput(liveStdout, liveStderr, cmd.Verbose)
-	return result.Wait()
+	return routeLostCause(ctx, result.Wait())
 }
 
 func runnerDirForRun(cmd cli.Command, plan RunPlan) string {
@@ -921,9 +923,9 @@ func waitForMulti(ctx context.Context, items []multiRunItem) error {
 	}
 }
 
-func registerRoute(ctx context.Context, adminClient adminClient, cmd cli.Command, plan RunPlan, port, pid int, stdout, stderr io.Writer) (func(), error) {
+func registerRoute(ctx context.Context, stopRun context.CancelCauseFunc, adminClient adminClient, cmd cli.Command, plan RunPlan, port, pid int, stdout, stderr io.Writer) (func(), error) {
 	if lifecycleClient, ok := adminClient.(routeLifecycleClient); ok {
-		return registerDetectedRouteLifecycle(ctx, adminClient, lifecycleClient, cmd, plan, port, pid, stdout, stderr)
+		return registerDetectedRouteLifecycle(ctx, stopRun, adminClient, lifecycleClient, cmd, plan, port, pid, stdout, stderr)
 	}
 	return registerLegacyRoute(ctx, adminClient, cmd, plan, port, pid, stdout, stderr)
 }
