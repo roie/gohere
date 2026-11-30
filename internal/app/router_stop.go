@@ -47,10 +47,6 @@ func sleepContext(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// stopInstalledRouter reports stopped only after the recorded router process
-// is observed gone or a synchronous systemd stop succeeds. It signals only a
-// matched process, at most once, and never escalates. On any error the PID
-// record is left in place for diagnosis and retry.
 func stopInstalledRouter(ctx context.Context, cfg routerStopConfig) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
@@ -60,8 +56,6 @@ func stopInstalledRouter(ctx context.Context, cfg routerStopConfig) (bool, error
 		return false, fmt.Errorf("invalid router PID record; inspect or remove it after stopping the router manually: %w", record.Err)
 	}
 
-	// Inspect before requesting shutdown: a router that exits quickly must
-	// still be recognized as the process whose exit confirms the stop.
 	var process routerProcess
 	state := processAbsent
 	staleSinceBoot := false
@@ -203,9 +197,6 @@ func waitForRouterExit(ctx context.Context, cfg routerStopConfig, process router
 	return false, nil
 }
 
-// recordPredatesBoot proves a record stale when its process cannot be
-// inspected: no process survives a reboot, so a PID recorded before the last
-// boot now names some unrelated process (often a protected system process).
 func recordPredatesBoot(record router.PIDRecord) bool {
 	if record.ModTime.IsZero() {
 		return false

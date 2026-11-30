@@ -839,7 +839,6 @@ func appendMissingEnv(env []string, values map[string]string) []string {
 	return out
 }
 
-// Windows environment names are case-insensitive.
 func envKey(key string) string {
 	if runtime.GOOS == "windows" {
 		return strings.ToUpper(key)
@@ -847,8 +846,6 @@ func envKey(key string) string {
 	return key
 }
 
-// childBaseEnv lets Node.js child processes trust the gohere CA without
-// replacing a NODE_EXTRA_CA_CERTS value the user already set.
 func childBaseEnv() []string {
 	return appendMissingEnv(os.Environ(), nodeCAEnv(router.DefaultStateDir()))
 }

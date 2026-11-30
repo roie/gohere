@@ -30,8 +30,6 @@ func (s processState) String() string {
 	}
 }
 
-// routerProcess is opened once per PID so inspection, termination, and exit
-// confirmation refer to the same process wherever the OS provides a handle.
 type routerProcess interface {
 	Inspect(stableBinary string) (processState, error)
 	Terminate() error
@@ -54,9 +52,6 @@ func parseProcArgs2Path(buf []byte) (string, error) {
 	return string(path), nil
 }
 
-// compareUnixExecutable compares by resolved path, then by file identity.
-// A deleted file still matches by its resolved path, so a router whose binary
-// was replaced or removed is recognized.
 func compareUnixExecutable(exe, stableBinary string) (processState, error) {
 	resolvedExe, err := resolveExecutablePath(exe)
 	if err != nil {
@@ -111,8 +106,6 @@ func linuxExecutableLink(target string, lstat func(string) (os.FileInfo, error))
 	return trimmed
 }
 
-// windowsExecutableMatches also accepts the rename-aside backup names created
-// by replaceInstalledFileForGOOS while the old router image is still running.
 func windowsExecutableMatches(exe, stableBinary string) bool {
 	if strings.EqualFold(exe, stableBinary) {
 		return true

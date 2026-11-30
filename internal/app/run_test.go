@@ -68,7 +68,6 @@ func TestMain(m *testing.M) {
 	detectWSLFunc = func() bool { return false }
 	installedServiceOutdatedFunc = func() bool { return false }
 	adminHealth = func(context.Context) error { return errors.New("router health is unreachable in tests") }
-	// Every OS runs the Linux trust paths against a Debian host without the CA installed.
 	certtrust.LinuxHost.DirExists = func(string) bool { return false }
 	certtrust.LinuxHost.FileExists = func(string) bool { return false }
 	certtrust.LinuxHost.CommandExists = func(name string) bool { return name == "update-ca-certificates" }
@@ -454,7 +453,6 @@ func TestAppendMissingEnvKeepsExistingValueOnWindowsRegardlessOfCase(t *testing.
 }
 
 func TestPrepareRunFailsWithoutPackageJSON(t *testing.T) {
-	// The .git directory stops the package.json search at the test project.
 	dir := tempProject(t, map[string]string{".git/HEAD": ""})
 	_, err := PrepareRun(cli.Command{Kind: cli.CommandRun, Script: "dev"}, dir)
 	if err == nil {

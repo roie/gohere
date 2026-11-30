@@ -145,8 +145,6 @@ func UninstallWithConfig(ctx context.Context, stdout io.Writer, cfg UninstallCon
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// The CA goes first: until it is verified and removed from system trust,
-	// the binary and state stay so a normal uninstall can retry.
 	if err := untrustHTTPSCA(ctx, cfg.StateDir, cfg.UntrustCA); err != nil {
 		return fmt.Errorf("gohere error: uninstall stopped before removing the gohere binary or state because the certificate authority could not be removed from system trust: %w", err)
 	}

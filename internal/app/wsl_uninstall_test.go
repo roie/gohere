@@ -182,8 +182,6 @@ func TestUninstallWSLIntegrationFinishesLocalCleanupWhenWindowsRoutesUnavailable
 	}
 }
 
-// isolateHome points the user home at a temp dir on every OS; Windows reads
-// USERPROFILE rather than HOME.
 func isolateHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
