@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
@@ -82,7 +83,7 @@ func TestHTTPSRepairUntrustsReplacedCAAndRetriesFailures(t *testing.T) {
 }
 
 func TestHTTPSRepairStaysPendingWhenReplacementTrustFails(t *testing.T) {
-	stateDir, _ := rotatedCAState(t)
+	stateDir, oldThumbprint := rotatedCAState(t)
 	trustErr := errors.New("trust failed")
 	cfg := Config{
 		StateDir: stateDir,
@@ -99,8 +100,39 @@ func TestHTTPSRepairStaysPendingWhenReplacementTrustFails(t *testing.T) {
 	if https, retired := httpsState(t, stateDir); https || retired != 1 {
 		t.Fatalf("HTTPS=%v retired=%d; want repair pending", https, retired)
 	}
-	if needed, err := (localcert.Store{StateDir: stateDir}).RepairNeeded(); err != nil || !needed {
+	store := localcert.Store{StateDir: stateDir}
+	if needed, err := store.RepairNeeded(); err != nil || !needed {
 		t.Fatalf("repair needed = %v, %v; want true", needed, err)
+	}
+	replacement, err := store.CurrentCertDER()
+	if err != nil {
+		t.Fatal(err)
+	}
+	trusted := false
+	cfg.TrustCA = func(context.Context, string) error { trusted = true; return nil }
+	var untrusted []string
+	cfg.UntrustCA = func(_ context.Context, fingerprint string) error {
+		if !trusted {
+			t.Fatal("old CA untrusted before replacement trust succeeded")
+		}
+		untrusted = append(untrusted, fingerprint)
+		return nil
+	}
+	if err := enableHTTPSIfRequested(t.Context(), cfg, "darwin"); err != nil {
+		t.Fatal(err)
+	}
+	if https, retired := httpsState(t, stateDir); !trusted || !https || retired != 0 {
+		t.Fatalf("after retry trusted=%v HTTPS=%v retired=%d", trusted, https, retired)
+	}
+	if len(untrusted) != 1 || untrusted[0] != oldThumbprint {
+		t.Fatalf("untrusted = %q, want only old thumbprint %s", untrusted, oldThumbprint)
+	}
+	current, err := store.CurrentCertDER()
+	if err != nil || !bytes.Equal(current, replacement) {
+		t.Fatalf("retry replaced the pending CA: %v", err)
+	}
+	if needed, err := store.RepairNeeded(); err != nil || needed {
+		t.Fatalf("repair needed = %v, %v; want false", needed, err)
 	}
 }
 
