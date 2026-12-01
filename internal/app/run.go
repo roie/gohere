@@ -433,6 +433,10 @@ func Run(ctx context.Context, cmd cli.Command, cwd string, stdout, stderr io.Wri
 		return err
 	}
 	applyPublicURLScheme(&plan, cmd)
+	plan.Port = result.Port
+	if err := applyListenerHost(&plan, result.Host); err != nil {
+		return err
+	}
 
 	cleanup, err := registerRoute(ctx, stopRun, adminClient, cmd, plan, result.Port, result.PID(), stdout, stderr)
 	if err != nil {

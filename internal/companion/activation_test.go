@@ -48,3 +48,22 @@ func TestServeRejectsOlderActivationOperation(t *testing.T) {
 		t.Fatalf("older activation was not rejected: %+v", response)
 	}
 }
+
+func TestClientActivationNeverSendsATargetChange(t *testing.T) {
+	runner := &sequenceProcessRunner{results: []processResult{{stdout: responseJSON(t, Response{OK: true, ProtocolVersion: ProtocolVersion, Info: &Info{Capabilities: []string{CapabilityActivateRoutes}}})}}}
+	client := Client{Binary: "gohere.exe", Runner: runner}
+	refs := []router.RouteRef{{ID: "route", Generation: 1}}
+	_, err := client.ActivateRoutes(t.Context(), "run", refs, []router.RouteProcess{{Ref: refs[0], PID: 123, ProcessIdentity: "root", Target: "http://[::1]:3000"}})
+	if err == nil || runner.calls != 1 {
+		t.Fatalf("target change reached companion: err=%v calls=%d", err, runner.calls)
+	}
+}
+
+func TestServeRejectsActivationTargetBeforeAuthority(t *testing.T) {
+	authority := &testAuthority{}
+	refs := []router.RouteRef{{ID: "route", Generation: 1}}
+	response := serveProtocolRequest(t, Request{Operation: OperationActivateRoutes, RunID: "run", Refs: refs, Processes: []router.RouteProcess{{Ref: refs[0], PID: 123, ProcessIdentity: "root", Target: "http://[::1]:3000"}}}, authority)
+	if response.OK || response.Error == nil || response.Error.Code != "invalid_request" || authority.runID != "" {
+		t.Fatalf("target reached authority: %+v runID=%q", response, authority.runID)
+	}
+}

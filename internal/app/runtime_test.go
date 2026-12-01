@@ -2,6 +2,8 @@ package app
 
 import (
 	"reflect"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -57,7 +59,7 @@ func TestResolveServiceEnvironmentUsesReservedRecords(t *testing.T) {
 	}
 	base := []string{
 		"PATH=/bin", "CUSTOM=keep", "HOST=stale", "PORT=9999", "GOHERE_URL=https://stale.localhost",
-		"GOHERE_WEB_URL=https://old.localhost", "GOHERE_OLD_TARGET=http://127.0.0.1:1", "GOHERE_OLD_PORT=1", "GOHERE_SERVICES_JSON={}",
+		"GOHERE_WEB_URL=https://old.localhost", "GOHERE_WEB_TARGET=http://127.0.0.1:2", "GOHERE_API_TARGET=http://127.0.0.1:1", "GOHERE_OLD_TARGET=http://127.0.0.1:1", "GOHERE_OLD_PORT=1", "GOHERE_SERVICES_JSON={}",
 	}
 	all := []resolvedService{web, api}
 	webEnv := envValues(resolveServiceEnvironment(base, web, all))
@@ -65,8 +67,8 @@ func TestResolveServiceEnvironmentUsesReservedRecords(t *testing.T) {
 
 	for _, env := range []map[string]string{webEnv, apiEnv} {
 		wantNamed := map[string]string{
-			"GOHERE_WEB_URL": "https://web-2.localhost", "GOHERE_WEB_TARGET": "http://172.22.0.5:48101", "GOHERE_WEB_PORT": "48101",
-			"GOHERE_API_URL": "http://api.localhost", "GOHERE_API_TARGET": "http://172.22.0.5:48102", "GOHERE_API_PORT": "48102",
+			"GOHERE_WEB_URL": "https://web-2.localhost", "GOHERE_WEB_PORT": "48101",
+			"GOHERE_API_URL": "http://api.localhost", "GOHERE_API_PORT": "48102",
 		}
 		for key, want := range wantNamed {
 			if env[key] != want {
@@ -76,7 +78,7 @@ func TestResolveServiceEnvironmentUsesReservedRecords(t *testing.T) {
 		if env["CUSTOM"] != "keep" || env["PATH"] != "/bin" {
 			t.Fatalf("unrelated environment not preserved: %#v", env)
 		}
-		for _, stale := range []string{"GOHERE_OLD_TARGET", "GOHERE_OLD_PORT", "GOHERE_SERVICES_JSON"} {
+		for _, stale := range []string{"GOHERE_WEB_TARGET", "GOHERE_API_TARGET", "GOHERE_OLD_TARGET", "GOHERE_OLD_PORT", "GOHERE_SERVICES_JSON"} {
 			if _, ok := env[stale]; ok {
 				t.Fatalf("stale %s survived: %#v", stale, env)
 			}
@@ -101,6 +103,22 @@ func TestResolveServiceEnvironmentSingleHasNoNamedMap(t *testing.T) {
 	want := map[string]string{"OTHER": "value", "HOST": "127.0.0.1", "PORT": "48201", "GOHERE_URL": "https://site.localhost"}
 	if !reflect.DeepEqual(env, want) {
 		t.Fatalf("environment = %#v, want %#v", env, want)
+	}
+}
+
+func TestResolveServiceEnvironmentStripsInheritedKeysByPlatformCase(t *testing.T) {
+	web := resolvedService{Plan: RunPlan{ListenHost: "127.0.0.1"}, Route: router.Route{Host: "web.localhost", Target: "http://127.0.0.1:48101"}, ServiceKey: "WEB", PublicURL: "https://web.localhost"}
+	api := resolvedService{Plan: RunPlan{ListenHost: "127.0.0.1"}, Route: router.Route{Host: "api.localhost", Target: "http://127.0.0.1:48102"}, ServiceKey: "API", PublicURL: "https://api.localhost"}
+	inherited := []string{"gohere_api_target=http://127.0.0.1:1", "Gohere_Api_Target=http://127.0.0.1:2", "host=stale"}
+	env := resolveServiceEnvironment(inherited, web, []resolvedService{web, api})
+	for _, entry := range inherited {
+		kept := slices.Contains(env, entry)
+		if runtime.GOOS == "windows" && kept {
+			t.Fatalf("inherited %s survived on Windows: %v", entry, env)
+		}
+		if runtime.GOOS != "windows" && !kept {
+			t.Fatalf("distinct user variable %s dropped: %v", entry, env)
+		}
 	}
 }
 

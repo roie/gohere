@@ -267,6 +267,13 @@ func (c *Client) authedRequest(ctx context.Context, method, path string, body *b
 	return req, nil
 }
 
+type StatusError struct {
+	Code    int
+	message string
+}
+
+func (e *StatusError) Error() string { return e.message }
+
 func responseStatusError(method, path string, resp *http.Response) error {
 	message := fmt.Sprintf("%s %s returned %s", method, path, resp.Status)
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
@@ -276,5 +283,5 @@ func responseStatusError(method, path string, resp *http.Response) error {
 			message += ": " + detail
 		}
 	}
-	return errors.New(message)
+	return &StatusError{Code: resp.StatusCode, message: message}
 }

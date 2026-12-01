@@ -2571,10 +2571,14 @@ func TestRunMultiReservesOneBatchAndStartsAllChildrenBeforeActivation(t *testing
 	if webEnv["GOHERE_URL"] != "http://web."+base+".localhost" || apiEnv["GOHERE_URL"] != "http://api."+base+".localhost" {
 		t.Fatalf("self URLs web/api = %q/%q", webEnv["GOHERE_URL"], apiEnv["GOHERE_URL"])
 	}
-	for _, key := range []string{"GOHERE_WEB_URL", "GOHERE_WEB_TARGET", "GOHERE_WEB_PORT", "GOHERE_API_URL", "GOHERE_API_TARGET", "GOHERE_API_PORT"} {
+	for _, key := range []string{"GOHERE_WEB_URL", "GOHERE_WEB_PORT", "GOHERE_API_URL", "GOHERE_API_PORT"} {
 		if webEnv[key] == "" || webEnv[key] != apiEnv[key] {
 			t.Fatalf("named map %s differs: web=%q api=%q", key, webEnv[key], apiEnv[key])
 		}
+	}
+	for _, key := range []string{"GOHERE_WEB_TARGET", "GOHERE_API_TARGET"} {
+		assertMissingEnv(t, envs["web"], key)
+		assertMissingEnv(t, envs["api"], key)
 	}
 }
 
@@ -2604,8 +2608,10 @@ func TestRunMultiActivationFailureReleasesNewBatchAndKeepsReusedRoute(t *testing
 		t.Fatalf("error = %v", err)
 	}
 	env := envValues(apiEnv)
-	if env["GOHERE_WEB_TARGET"] != reused.Target || env["GOHERE_WEB_PORT"] != "49001" {
-		t.Fatalf("reused discovery target/port = %q/%q, want %q/49001", env["GOHERE_WEB_TARGET"], env["GOHERE_WEB_PORT"], reused.Target)
+	assertMissingEnv(t, apiEnv, "GOHERE_WEB_TARGET")
+	assertMissingEnv(t, apiEnv, "GOHERE_API_TARGET")
+	if env["GOHERE_WEB_PORT"] != "49001" || env["GOHERE_WEB_URL"] != "http://"+reused.Host {
+		t.Fatalf("reused service URL/port = %q/%q, want http://%s/49001", env["GOHERE_WEB_URL"], env["GOHERE_WEB_PORT"], reused.Host)
 	}
 	if admin.probeCalls[reused.Target] < 2 {
 		t.Fatalf("reused target probe calls = %d, want pre-reservation and pre-activation probes", admin.probeCalls[reused.Target])
@@ -2957,10 +2963,10 @@ func TestRunWorkspaceInjectsServiceDiscoveryEnv(t *testing.T) {
 	for name, env := range envs {
 		assertEnv(t, env, "GOHERE_WEB_URL", "http://web.ctrltube.localhost")
 		assertEnv(t, env, "GOHERE_WORKER_URL", "http://worker.ctrltube.localhost")
-		webPort := mustEnv(t, env, "GOHERE_WEB_PORT")
-		workerPort := mustEnv(t, env, "GOHERE_WORKER_PORT")
-		assertEnv(t, env, "GOHERE_WEB_TARGET", "http://127.0.0.1:"+webPort)
-		assertEnv(t, env, "GOHERE_WORKER_TARGET", "http://127.0.0.1:"+workerPort)
+		mustEnv(t, env, "GOHERE_WEB_PORT")
+		mustEnv(t, env, "GOHERE_WORKER_PORT")
+		assertMissingEnv(t, env, "GOHERE_WEB_TARGET")
+		assertMissingEnv(t, env, "GOHERE_WORKER_TARGET")
 
 		assertMissingEnv(t, env, "GOHERE_SERVICES_JSON")
 		if name == "" {
@@ -3265,7 +3271,7 @@ func TestRunServiceDiscoveryMarksExplicitPortScriptsUnmanaged(t *testing.T) {
 
 	assertEnv(t, webEnv, "GOHERE_WORKER_URL", "http://worker.ctrltube.localhost")
 	assertEnv(t, webEnv, "GOHERE_WORKER_PORT", "8787")
-	assertEnv(t, webEnv, "GOHERE_WORKER_TARGET", "http://127.0.0.1:8787")
+	assertMissingEnv(t, webEnv, "GOHERE_WORKER_TARGET")
 	assertMissingEnv(t, webEnv, "GOHERE_SERVICES_JSON")
 }
 

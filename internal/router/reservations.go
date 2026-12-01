@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -51,6 +53,7 @@ type RouteProcess struct {
 	Ref             RouteRef `json:"ref"`
 	PID             int      `json:"pid"`
 	ProcessIdentity string   `json:"processIdentity"`
+	Target          string   `json:"target,omitempty"`
 }
 
 type RouteActivationRequest struct {
@@ -317,6 +320,10 @@ func ActivateRoutes(store Store, runID string, refs []RouteRef, processes []Rout
 			}
 			byRef[process.Ref] = process
 		}
+		targets, err := activationTargets(routes, indexes, byRef)
+		if err != nil {
+			return nil, err
+		}
 		activated = make([]Route, len(indexes))
 		for i, index := range indexes {
 			route := routes[index]
@@ -324,8 +331,11 @@ func ActivateRoutes(store Store, runID string, refs []RouteRef, processes []Rout
 				route.PID = process.PID
 				route.ProcessIdentity = process.ProcessIdentity
 			}
+			if route.ListenTarget == route.PendingTarget {
+				route.ListenTarget = targets[i]
+			}
 			route.State = RouteStateActive
-			route.Target = route.PendingTarget
+			route.Target = targets[i]
 			route.PendingTarget = ""
 			route.ReservationExpiresAt = time.Time{}
 			route.LeaseExpiresAt = now.Add(leaseTTL)
@@ -336,6 +346,66 @@ func ActivateRoutes(store Store, runID string, refs []RouteRef, processes []Rout
 		return routes, nil
 	})
 	return activated, err
+}
+
+func activationTargets(routes []Route, indexes []int, processes map[RouteRef]RouteProcess) ([]string, error) {
+	targets := make([]string, len(indexes))
+	retargeted := false
+	for i, index := range indexes {
+		targets[i] = routes[index].PendingTarget
+		if process := processes[routes[index].Ref()]; process.Target != "" && process.Target != targets[i] {
+			if err := validateLoopbackRetarget(targets[i], process.Target); err != nil {
+				return nil, err
+			}
+			targets[i] = process.Target
+			retargeted = true
+		}
+	}
+	if !retargeted {
+		return targets, nil
+	}
+	inSet := make(map[int]bool, len(indexes))
+	for _, index := range indexes {
+		inSet[index] = true
+	}
+	occupied := make(map[string]bool, len(routes))
+	for i, route := range routes {
+		if inSet[i] {
+			continue
+		}
+		target := route.Target
+		if route.EffectiveState() == RouteStatePending {
+			target = route.PendingTarget
+		}
+		if key, err := reservationTargetKey(target); err == nil && key != "" {
+			occupied[key] = true
+		}
+	}
+	for _, target := range targets {
+		key, err := reservationTargetKey(target)
+		if err != nil {
+			return nil, err
+		}
+		if occupied[key] {
+			return nil, fmt.Errorf("%w: target %s is already reserved", ErrReservationConflict, target)
+		}
+		occupied[key] = true
+	}
+	return targets, nil
+}
+
+func validateLoopbackRetarget(reserved, target string) error {
+	from, err := url.Parse(reserved)
+	if err != nil {
+		return err
+	}
+	other := map[string]string{"127.0.0.1": "::1", "::1": "127.0.0.1"}[from.Hostname()]
+	expected := *from
+	expected.Host = net.JoinHostPort(other, from.Port())
+	if other == "" || from.Port() == "" || target != expected.String() {
+		return fmt.Errorf("activation target %s must be the IPv4 or IPv6 loopback form of %s", target, reserved)
+	}
+	return nil
 }
 
 func ReleaseRoutes(store Store, runID string, refs []RouteRef) error {
@@ -448,7 +518,14 @@ func reservationTargetKey(target string) (string, error) {
 	if err := validateRouteTarget(parsed); err != nil {
 		return "", err
 	}
-	return strings.ToLower(parsed.Host), nil
+	host, port := parsed.Hostname(), parsed.Port()
+	if ip := net.ParseIP(host); ip != nil {
+		host = ip.String()
+	}
+	if number, err := strconv.Atoi(port); err == nil {
+		port = strconv.Itoa(number)
+	}
+	return strings.ToLower(net.JoinHostPort(host, port)), nil
 }
 
 func reservationOwnerMatches(route Route, candidate RouteReservation) bool {

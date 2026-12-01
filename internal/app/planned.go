@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -150,23 +152,35 @@ func runPlannedSingle(ctx context.Context, cmd cli.Command, plan RunPlan, client
 			fmt.Fprint(stdout, runFinishedOutput(cmd))
 			return nil
 		}
-		return formatRunError(cmd, err)
+		return withBridgeBindHint(plan, err, formatRunError(cmd, err))
 	}
 	defer result.Stop()
 	if result.Port != plan.Port {
 		return fmt.Errorf("server started on port %d, reserved port %d", result.Port, plan.Port)
 	}
-	if err := verifyPlannedTarget(ctx, client, route.Target, plan.OwnerEnv == "wsl"); err != nil {
+	if err := applyListenerHost(&plan, result.Host); err != nil {
+		return err
+	}
+	target := routeTarget(plan.RouteTargetHost, plan.Port)
+	if err := verifyPlannedTarget(ctx, client, target, plan.OwnerEnv == "wsl"); err != nil {
 		return err
 	}
 	process, err := activationProcess(route.Ref(), result.PID())
 	if err != nil {
 		return err
 	}
-	if _, err := lifecycleClient.ActivateRoutes(ctx, runID, pendingRefs, []router.RouteProcess{process}); err != nil {
+	if target != route.Target {
+		process.Target = target
+	}
+	active, err := activateRoutes(ctx, lifecycleClient, runID, pendingRefs, []router.RouteProcess{process})
+	if err != nil {
 		return err
 	}
 	activated = true
+	if err := verifyActivatedTargets(active, []router.RouteProcess{process}); err != nil {
+		return err
+	}
+	service.Route.Target = target
 	stopLease := startReservationLease(ctx, stopRun, lifecycleClient, runID, pendingRefs, stderr)
 	defer stopLease()
 	if err := stopPending(); err != nil {
@@ -182,6 +196,62 @@ func runPlannedSingle(ctx context.Context, cmd cli.Command, plan RunPlan, client
 	printLANShare(stdout, lanShare)
 	startLiveOutput(liveStdout, liveStderr, cmd.Verbose)
 	return routeLostCause(ctx, result.Wait())
+}
+
+func applyListenerHost(plan *RunPlan, host string) error {
+	if host != "::1" {
+		return nil
+	}
+	if plan.OwnerEnv == "wsl" || (plan.RouteTargetHost != "" && plan.RouteTargetHost != "127.0.0.1") {
+		bind := plan.ListenHost
+		if bind == "" || bind == "localhost" || bind == "::1" {
+			bind = "127.0.0.1"
+		}
+		return fmt.Errorf("gohere error: the server listens only on [::1]:%d, which the router cannot reach from here; start it with --host %s", plan.Port, bind)
+	}
+	plan.RouteTargetHost = "::1"
+	plan.ListenHost = "::1"
+	return nil
+}
+
+func withBridgeBindHint(plan RunPlan, cause, formatted error) error {
+	loopback := plan.ListenHost == "" || plan.ListenHost == "localhost" || plan.ListenHost == "127.0.0.1" || plan.ListenHost == "::1"
+	notReady := errors.Is(cause, runner.ErrNoLocalURL) || strings.Contains(cause.Error(), "refusing to publish route")
+	if plan.OwnerEnv != "wsl" || loopback || !notReady {
+		return formatted
+	}
+	return fmt.Errorf("%w\nWindows reaches this server at %s, so it must listen on HOST=%s (start it with --host %s), not only on localhost, 127.0.0.1 or ::1", formatted, plan.RouteTargetHost, plan.ListenHost, plan.ListenHost)
+}
+
+func plannedTargetMatches(plan RunPlan, target string) bool {
+	if target == routeTarget(plan.RouteTargetHost, plan.Port) {
+		return true
+	}
+	defaultLoopback := plan.ListenHost == "" || plan.ListenHost == "localhost" || plan.ListenHost == "127.0.0.1"
+	return defaultLoopback && plan.OwnerEnv != "wsl" && (plan.RouteTargetHost == "" || plan.RouteTargetHost == "127.0.0.1") &&
+		target == routeTarget("::1", plan.Port)
+}
+
+func activateRoutes(ctx context.Context, client routeLifecycleClient, runID string, refs []router.RouteRef, processes []router.RouteProcess) ([]router.Route, error) {
+	active, err := client.ActivateRoutes(ctx, runID, refs, processes)
+	var status *admin.StatusError
+	if errors.As(err, &status) && status.Code == http.StatusNotFound && slices.ContainsFunc(processes, func(process router.RouteProcess) bool { return process.Target != "" }) {
+		return nil, fmt.Errorf("%w; the server listens only on IPv6 loopback, which needs an updated router: run gohere setup, or start the server with --host 127.0.0.1", err)
+	}
+	return active, err
+}
+
+func verifyActivatedTargets(active []router.Route, processes []router.RouteProcess) error {
+	for _, process := range processes {
+		if process.Target == "" {
+			continue
+		}
+		i := slices.IndexFunc(active, func(route router.Route) bool { return route.Ref() == process.Ref })
+		if i < 0 || active[i].Target != process.Target {
+			return fmt.Errorf("router did not activate %s; run gohere setup to update it", process.Target)
+		}
+	}
+	return nil
 }
 
 var activationProcess = func(ref router.RouteRef, pid int) (router.RouteProcess, error) {
@@ -239,7 +309,7 @@ func plannedReusableRoute(ctx context.Context, client adminClient, plan RunPlan)
 		return router.Route{}, false, err
 	}
 	route, ok := reusableExistingRoute(plan, statuses)
-	if !ok || (plan.FixedPort && route.Target != routeTarget(plan.RouteTargetHost, plan.Port)) {
+	if !ok || (plan.FixedPort && !plannedTargetMatches(plan, route.Target)) {
 		return router.Route{}, false, nil
 	}
 	if err := verifyPlannedTarget(ctx, client, route.Target, plan.OwnerEnv == "wsl"); err != nil {

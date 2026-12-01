@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/roie/gohere/internal/router"
@@ -171,6 +172,9 @@ func dispatch(ctx context.Context, authority Authority, request Request) Respons
 	case OperationActivateRoutes:
 		if strings.TrimSpace(request.RunID) == "" || len(request.Refs) == 0 {
 			return errorResponse("invalid_request", errors.New("activate-routes-v3 requires run ID and refs"))
+		}
+		if slices.ContainsFunc(request.Processes, func(process router.RouteProcess) bool { return process.Target != "" }) {
+			return errorResponse("invalid_request", errors.New("activate-routes-v3 cannot change a route target"))
 		}
 		routes, err := authority.ActivateRoutes(ctx, request.RunID, request.Refs, request.Processes)
 		if err != nil {

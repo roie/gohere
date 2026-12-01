@@ -229,3 +229,39 @@ func reservationAPIRequest(t *testing.T, srv *Server, method, path string, body 
 	srv.AdminHandler().ServeHTTP(rec, req)
 	return rec
 }
+
+func TestReservationAPIRequiresV4ForActivationTargets(t *testing.T) {
+	for _, test := range []struct {
+		version string
+		status  int
+		target  string
+	}{
+		{"v3", http.StatusBadRequest, ""},
+		{"v4", http.StatusOK, "http://[::1]:48001"},
+	} {
+		t.Run(test.version, func(t *testing.T) {
+			store := NewMemoryStore()
+			result := reserveTestRun(t, store, "run-a", "web.localhost", "http://127.0.0.1:48001", "/web", time.Now().UTC())
+			srv := NewServer(Config{Token: "secret", Store: store})
+			var body bytes.Buffer
+			refs := result.PendingRefs()
+			if err := json.NewEncoder(&body).Encode(RouteActivationRequest{Refs: refs, Processes: []RouteProcess{{Ref: refs[0], PID: 123, ProcessIdentity: "root", Target: "http://[::1]:48001"}}}); err != nil {
+				t.Fatal(err)
+			}
+			rec := reservationAPIRequest(t, srv, http.MethodPost, "/"+test.version+"/route-reservations/run-a/activate", &body)
+			if rec.Code != test.status {
+				t.Fatalf("status/body = %d/%q", rec.Code, rec.Body.String())
+			}
+			routes, _ := store.Load()
+			if test.target == "" {
+				if len(routes) != 1 || routes[0].EffectiveState() != RouteStatePending || routes[0].PID != 0 {
+					t.Fatalf("rejected activation changed route: %+v", routes)
+				}
+				return
+			}
+			if len(routes) != 1 || routes[0].EffectiveState() != RouteStateActive || routes[0].Target != test.target {
+				t.Fatalf("routes = %+v", routes)
+			}
+		})
+	}
+}

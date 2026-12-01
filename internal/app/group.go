@@ -76,7 +76,7 @@ func runPlannedGroup(ctx context.Context, cmdVerbose bool, items []multiRunItem,
 		candidate := routeReservationForPlan(items[i].cmd, plan)
 		reused := false
 		if existing, found := reusableExistingRoute(plan, statuses); found && existing.ID != "" && existing.Generation != 0 {
-			if !plan.FixedPort || existing.Target == routeTarget(plan.RouteTargetHost, plan.Port) {
+			if !plan.FixedPort || plannedTargetMatches(plan, existing.Target) {
 				if verifyPlannedTarget(ctx, client, existing.Target, plan.OwnerEnv == "wsl") == nil {
 					ref := existing.Ref()
 					candidate.Reuse = &ref
@@ -196,12 +196,17 @@ func runPlannedGroup(ctx context.Context, cmdVerbose bool, items []multiRunItem,
 		if startedResult.err != nil {
 			if firstErr == nil {
 				replayGroupStartupOutput(items[startedResult.index], outputs[startedResult.index], stderr)
-				firstErr = formatMultiRunError(items[startedResult.index].cmd, startedResult.err)
+				firstErr = withBridgeBindHint(items[startedResult.index].plan, startedResult.err, formatMultiRunError(items[startedResult.index].cmd, startedResult.err))
 				stopGroupRunners(launches)
 			}
 			continue
 		}
 		items[startedResult.index].result = startedResult.result
+		if err := applyListenerHost(&items[startedResult.index].plan, startedResult.result.Host); err != nil && firstErr == nil {
+			replayGroupStartupOutput(items[startedResult.index], outputs[startedResult.index], stderr)
+			firstErr = err
+			stopGroupRunners(launches)
+		}
 		if startedResult.result.Port != items[startedResult.index].plan.Port && firstErr == nil {
 			replayGroupStartupOutput(items[startedResult.index], outputs[startedResult.index], stderr)
 			firstErr = fmt.Errorf("%s started on port %d, reserved port %d", serviceDiscoverySource(items[startedResult.index]), startedResult.result.Port, items[startedResult.index].plan.Port)
@@ -212,13 +217,20 @@ func runPlannedGroup(ctx context.Context, cmdVerbose bool, items []multiRunItem,
 		return firstErr
 	}
 
+	targets := make([]string, len(items))
+	for i := range items {
+		targets[i] = services[i].Route.Target
+		if !items[i].reused {
+			targets[i] = routeTarget(items[i].plan.RouteTargetHost, items[i].plan.Port)
+		}
+	}
 	probeErrs := make(chan error, len(items))
 	var probeWG sync.WaitGroup
 	for i := range items {
 		probeWG.Add(1)
 		go func(index int) {
 			defer probeWG.Done()
-			probeErrs <- verifyPlannedTarget(ctx, client, services[index].Route.Target, items[index].plan.OwnerEnv == "wsl")
+			probeErrs <- verifyPlannedTarget(ctx, client, targets[index], items[index].plan.OwnerEnv == "wsl")
 		}(i)
 	}
 	probeWG.Wait()
@@ -238,12 +250,22 @@ func runPlannedGroup(ctx context.Context, cmdVerbose bool, items []multiRunItem,
 			if err != nil {
 				return err
 			}
+			if targets[i] != services[i].Route.Target {
+				process.Target = targets[i]
+			}
 			processes = append(processes, process)
 		}
-		if _, err := lifecycleClient.ActivateRoutes(ctx, runID, pendingRefs, processes); err != nil {
+		active, err := activateRoutes(ctx, lifecycleClient, runID, pendingRefs, processes)
+		if err != nil {
 			return err
 		}
 		activated = true
+		if err := verifyActivatedTargets(active, processes); err != nil {
+			return err
+		}
+		for i := range services {
+			services[i].Route.Target = targets[i]
+		}
 	}
 	stopLease := startReservationLease(ctx, stopRun, lifecycleClient, runID, pendingRefs, stderr)
 	defer stopLease()

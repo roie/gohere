@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 
 	"github.com/roie/gohere/internal/router"
@@ -30,7 +31,11 @@ func (c *Client) ReserveRoutes(ctx context.Context, request router.ReservationRe
 }
 
 func (c *Client) ActivateRoutes(ctx context.Context, runID string, refs []router.RouteRef, processes []router.RouteProcess) ([]router.Route, error) {
-	path := "/v3/route-reservations/" + url.PathEscape(runID) + "/activate"
+	version := "v3"
+	if slices.ContainsFunc(processes, func(process router.RouteProcess) bool { return process.Target != "" }) {
+		version = "v4"
+	}
+	path := "/" + version + "/route-reservations/" + url.PathEscape(runID) + "/activate"
 	var body bytes.Buffer
 	if err := json.NewEncoder(&body).Encode(router.RouteActivationRequest{Refs: refs, Processes: processes}); err != nil {
 		return nil, err

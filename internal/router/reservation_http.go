@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -101,7 +102,8 @@ func (s *Server) handleRouteActivation(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	runID, ok := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/v3/route-reservations/"), "/activate")
+	version, path, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/route-reservations/")
+	runID, ok := strings.CutSuffix(path, "/activate")
 	if !ok || runID == "" || strings.Contains(runID, "/") || r.Method != http.MethodPost {
 		http.Error(w, "invalid activation request", http.StatusBadRequest)
 		return
@@ -109,6 +111,10 @@ func (s *Server) handleRouteActivation(w http.ResponseWriter, r *http.Request) {
 	var request RouteActivationRequest
 	if err := decodeAdminJSON(r, &request); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if version == "v3" && slices.ContainsFunc(request.Processes, func(process RouteProcess) bool { return process.Target != "" }) {
+		http.Error(w, "activation targets require /v4", http.StatusBadRequest)
 		return
 	}
 	routes, err := ActivateRoutes(s.store, runID, request.Refs, request.Processes, time.Now().UTC(), DefaultRouteLeaseTTL)

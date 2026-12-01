@@ -69,19 +69,17 @@ gohere dev:web dev:api
 
 Planned external servers receive `HOST`, `PORT`, and `GOHERE_URL` before startup. `GOHERE_URL` is the current service's final collision-safe public URL.
 
-When one run starts multiple services, every child receives the same self-inclusive service map:
+When one run starts multiple services, every new child receives the same service map, including its own entry:
 
 ```text
 GOHERE_WEB_URL=https://web.myrepo.localhost
-GOHERE_WEB_TARGET=http://127.0.0.1:48101
 GOHERE_WEB_PORT=48101
 
 GOHERE_API_URL=https://api.myrepo.localhost
-GOHERE_API_TARGET=http://127.0.0.1:48102
 GOHERE_API_PORT=48102
 ```
 
-Use `GOHERE_<NAME>_URL` for application configuration. `TARGET` is the exact direct upstream stored in the route, including the Windows-reachable endpoint in WSL. `PORT` is parsed from that exact target. Each child also receives its own `GOHERE_URL`, `HOST`, and `PORT`.
+Use `GOHERE_<NAME>_URL` for application configuration. `GOHERE_<NAME>_PORT` is the reserved port for each service, whether newly launched or reused. For exact upstream addresses after activation, use `gohere list --json`.
 
 Static folders and files launch no external child, so they receive no runtime environment. Explicit task-like scripts such as `build`, `lint`, and `test`, plus raw commands without routing options, start lazily without router setup or a guessed `GOHERE_URL`. If a lazy command later exposes a server, gohere registers it and prints the final URL, but the already-running child is not retroactively modified.
 

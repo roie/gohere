@@ -66,7 +66,7 @@ func classifyRunIntent(cmd cli.Command, plan RunPlan) runIntent {
 }
 
 func resolveServiceEnvironment(base []string, current resolvedService, all []resolvedService) []string {
-	env := make([]string, 0, len(base)+3+len(all)*3)
+	env := make([]string, 0, len(base)+3+len(all)*2)
 	for _, entry := range base {
 		key, _, ok := strings.Cut(entry, "=")
 		if !ok || isGeneratedRuntimeKey(key) {
@@ -93,7 +93,6 @@ func resolveServiceEnvironment(base []string, current resolvedService, all []res
 			}
 			prefix := "GOHERE_" + key + "_"
 			env = append(env, prefix+"URL="+service.PublicURL)
-			env = append(env, prefix+"TARGET="+service.Route.Target)
 			if port, ok := routeTargetPort(service.Route.Target); ok {
 				env = append(env, prefix+"PORT="+port)
 			}
@@ -133,6 +132,7 @@ func routeTargetPort(target string) (string, bool) {
 }
 
 func isGeneratedRuntimeKey(key string) bool {
+	key = envKey(key)
 	if key == "HOST" || key == "PORT" || key == "GOHERE_URL" || key == "GOHERE_SERVICES_JSON" {
 		return true
 	}

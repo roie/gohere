@@ -12,11 +12,13 @@ import (
 
 var errNoListener = errors.New("no listener owner found")
 
+var findListenerPIDs = listenerPIDs
+
 func listenerOwned(ctx context.Context, host string, port, root int) (bool, error) {
 	if root <= 0 || port <= 0 || net.ParseIP(host) == nil {
 		return false, errors.New("listener ownership requires a process and an IP endpoint")
 	}
-	owners, err := listenerPIDs(ctx, host, port)
+	owners, err := findListenerPIDs(ctx, host, port)
 	if err != nil {
 		return false, err
 	}
@@ -48,44 +50,95 @@ func listenerDescendsFrom(owners []int, parents map[int]int, root int) (bool, er
 	return true, nil
 }
 
-func (r *Result) listenerHost() string {
-	host := r.config.ListenHost
-	if host == "" || host == "localhost" {
-		return "127.0.0.1"
+func (r *Result) listenerHosts() []string {
+	switch r.config.ListenHost {
+	case "", "localhost", "127.0.0.1":
+		return []string{"127.0.0.1", "::1"}
 	}
-	return host
+	return []string{r.config.ListenHost}
+}
+
+var errForeignListener = errors.New("listener belongs to another process")
+
+var listenerConfirmTimeout = 5 * time.Second
+
+func (r *Result) ownedListenerHost(ctx context.Context, port int) (string, error) {
+	var foreign error
+	for _, host := range r.listenerHosts() {
+		endpoint := net.JoinHostPort(host, strconv.Itoa(port))
+		owned, err := listenerOwned(ctx, host, port, r.PID())
+		switch {
+		case err == nil && owned:
+			if listenerAccepts(host, port) {
+				return host, nil
+			}
+		case err == nil:
+			if foreign == nil {
+				foreign = fmt.Errorf("listener at %s belongs to another process; refusing to publish route: %w", endpoint, errForeignListener)
+			}
+		case !errors.Is(err, errNoListener):
+			return "", fmt.Errorf("could not establish listener ownership at %s; refusing to publish route: %w", endpoint, err)
+		}
+	}
+	if foreign != nil {
+		return "", foreign
+	}
+	return "", errNoListener
+}
+
+func listenerAccepts(host string, port int) bool {
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), 200*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	conn.Close()
+	return true
+}
+
+func (r *Result) reachable(port int) bool {
+	for _, host := range r.listenerHosts() {
+		if PortReachable(host, port) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Result) confirmListener(port int) error {
-	host := r.listenerHost()
-	ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(r.ctx, listenerConfirmTimeout)
 	defer cancel()
-	endpoint := net.JoinHostPort(host, strconv.Itoa(port))
+	var foreign error
 	for {
 		select {
 		case <-r.done:
 			return r.startupError()
 		default:
 		}
-		owned, err := listenerOwned(ctx, host, port, r.PID())
-		if err == nil && owned {
+		host, err := r.ownedListenerHost(ctx, port)
+		if err == nil {
 			select {
 			case <-r.done:
 				return r.startupError()
 			default:
 			}
+			r.Host = host
 			r.Port = port
 			return nil
 		}
-		if err == nil {
-			return fmt.Errorf("listener at %s belongs to another process; refusing to publish route", endpoint)
-		}
-		if !errors.Is(err, errNoListener) {
-			return fmt.Errorf("could not establish listener ownership at %s; refusing to publish route: %w", endpoint, err)
+		if errors.Is(err, errForeignListener) {
+			foreign = err
+		} else if !errors.Is(err, errNoListener) {
+			if foreign != nil && ctx.Err() != nil {
+				return foreign
+			}
+			return err
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("could not establish listener ownership at %s; refusing to publish route: %w", endpoint, ctx.Err())
+			if foreign != nil {
+				return foreign
+			}
+			return fmt.Errorf("could not establish listener ownership on port %d; refusing to publish route: %w", port, ctx.Err())
 		case <-r.done:
 			return r.startupError()
 		case <-time.After(100 * time.Millisecond):

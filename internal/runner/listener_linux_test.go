@@ -21,6 +21,8 @@ func TestParseTCPListeners(t *testing.T) {
 		{"ipv6", "00000000000000000000000001000000:0BB8", "0A", "::1", true, false},
 		{"dual", "00000000000000000000000000000000:0BB8", "0A", "127.0.0.1", true, false},
 		{"ipv4-not-ipv6", "00000000:0BB8", "0A", "::1", false, false},
+		{"ipv6-not-ipv4", "00000000000000000000000001000000:0BB8", "0A", "127.0.0.1", false, false},
+		{"ipv6-not-ipv4-wildcard", "00000000000000000000000001000000:0BB8", "0A", "0.0.0.0", false, false},
 		{"mapped", "0000000000000000FFFF00000100007F:0BB8", "0A", "127.0.0.1", true, false},
 		{"wsl", "020A14AC:0BB8", "0A", "0.0.0.0", true, false},
 		{"other-port", "0100007F:0BB9", "0A", "127.0.0.1", false, false},

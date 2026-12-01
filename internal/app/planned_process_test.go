@@ -27,6 +27,9 @@ func TestPlannedProcessHelper(t *testing.T) {
 	if mode == "" {
 		return
 	}
+	if path := os.Getenv("GOHERE_PLANNED_ENV"); path != "" {
+		_ = os.WriteFile(path, []byte(strings.Join(os.Environ(), "\n")), 0600)
+	}
 	if mode == "wrapper" {
 		child := exec.Command(os.Args[0], "-test.run=^TestPlannedProcessHelper$")
 		child.Env = append(os.Environ(), "GOHERE_PLANNED_MODE=server")
@@ -40,7 +43,11 @@ func TestPlannedProcessHelper(t *testing.T) {
 		}
 		return
 	}
-	listener, err := net.Listen("tcp4", "127.0.0.1:"+os.Getenv("PORT"))
+	host := os.Getenv("GOHERE_PLANNED_HOST")
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	listener, err := net.Listen("tcp", net.JoinHostPort(host, os.Getenv("PORT")))
 	if err != nil {
 		panic(err)
 	}

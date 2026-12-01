@@ -16,7 +16,7 @@ import (
 
 func listenerPIDs(ctx context.Context, host string, port int) ([]int, error) {
 	output, err := exec.CommandContext(ctx, "/usr/sbin/lsof", "-nP", "-a",
-		"-iTCP:"+strconv.Itoa(port), "-sTCP:LISTEN", "-Fpn").Output()
+		"-iTCP:"+strconv.Itoa(port), "-sTCP:LISTEN", "-Fpnt").Output()
 	if err != nil {
 		if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 || len(output) != 0 {
 			return nil, fmt.Errorf("listener lookup: %w", err)
@@ -28,6 +28,8 @@ func listenerPIDs(ctx context.Context, host string, port int) ([]int, error) {
 func parseListenerPIDs(output, host string) ([]int, error) {
 	var pids []int
 	pid := 0
+	family := ""
+	want := net.ParseIP(host)
 	for line := range strings.SplitSeq(strings.TrimSpace(output), "\n") {
 		if strings.HasPrefix(line, "p") {
 			var err error
@@ -35,13 +37,24 @@ func parseListenerPIDs(output, host string) ([]int, error) {
 			if err != nil || pid <= 0 {
 				return nil, fmt.Errorf("invalid listener PID %q", line)
 			}
+			family = ""
+		}
+		if strings.HasPrefix(line, "f") {
+			family = ""
+		}
+		if kind, ok := strings.CutPrefix(line, "t"); ok {
+			family = kind
 		}
 		if address, ok := strings.CutPrefix(line, "n"); ok {
 			ip, _, err := net.SplitHostPort(address)
 			if err != nil || pid <= 0 || (ip != "*" && net.ParseIP(ip) == nil) {
 				return nil, fmt.Errorf("invalid listener address %q", line)
 			}
-			if ip == "*" || net.ParseIP(ip).Equal(net.ParseIP(host)) || net.ParseIP(host).IsUnspecified() {
+			if family == "IPv4" && want.To4() == nil {
+				continue
+			}
+			bound := net.ParseIP(ip)
+			if ip == "*" || bound.IsUnspecified() || bound.Equal(want) || (want.IsUnspecified() && (want.To4() == nil || bound.To4() != nil)) {
 				pids = append(pids, pid)
 			}
 		}

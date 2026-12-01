@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/roie/gohere/internal/router"
 )
@@ -25,6 +26,9 @@ func (c Client) ReserveRoutes(ctx context.Context, request router.ReservationReq
 func (c Client) ActivateRoutes(ctx context.Context, runID string, refs []router.RouteRef, processes []router.RouteProcess) ([]router.Route, error) {
 	if err := c.requireLifecycleCapability(ctx, CapabilityActivateRoutes); err != nil {
 		return nil, err
+	}
+	if slices.ContainsFunc(processes, func(process router.RouteProcess) bool { return process.Target != "" }) {
+		return nil, errors.New("Windows companion cannot change a route target during activation")
 	}
 	response, err := c.Call(ctx, Request{Operation: OperationActivateRoutes, RunID: runID, Refs: refs, Processes: processes})
 	if err != nil {

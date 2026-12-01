@@ -1786,7 +1786,21 @@ func TestProxyPrefersCanonicalStoredHostOverNormalizationEquivalentCorruptRoute(
 }
 
 func TestProxySupportsUpgradeRequests(t *testing.T) {
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	for _, upstream := range []string{"127.0.0.1:0", "[::1]:0"} {
+		t.Run(upstream, func(t *testing.T) { testProxyUpgrade(t, upstream) })
+	}
+}
+
+func testProxyUpgrade(t *testing.T, upstream string) {
+	listener, err := net.Listen("tcp", upstream)
+	if err != nil {
+		t.Skipf("loopback %s unavailable: %v", upstream, err)
+	}
+	backend := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Upgrade") == "" {
+			io.WriteString(w, "plain")
+			return
+		}
 		if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 			t.Errorf("Upgrade header = %q", r.Header.Get("Upgrade"))
 		}
@@ -1813,12 +1827,27 @@ func TestProxySupportsUpgradeRequests(t *testing.T) {
 		bufrw.WriteString("backend:" + message)
 		bufrw.Flush()
 	}))
+	backend.Listener.Close()
+	backend.Listener = listener
+	backend.Start()
 	defer backend.Close()
 
 	store := NewMemoryStore()
 	store.Save([]Route{{Host: "hmr.localhost", PreferredScheme: "http", Target: backend.URL}})
 	routerServer := httptest.NewServer(NewServer(Config{Token: "secret", Store: store}).HTTPHandler())
 	defer routerServer.Close()
+
+	plainRequest, _ := http.NewRequest(http.MethodGet, routerServer.URL, nil)
+	plainRequest.Host = "hmr.localhost"
+	plain, err := http.DefaultClient.Do(plainRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainBody, _ := io.ReadAll(plain.Body)
+	plain.Body.Close()
+	if string(plainBody) != "plain" {
+		t.Fatalf("plain response = %d %q", plain.StatusCode, plainBody)
+	}
 
 	addr := strings.TrimPrefix(routerServer.URL, "http://")
 	conn, err := net.Dial("tcp", addr)

@@ -125,6 +125,9 @@ func parseTCPListeners(output string, host net.IP, port int) ([]string, error) {
 		if host.To4() == nil && net.IP(ip).To4() != nil {
 			continue
 		}
+		if host.To4() != nil && net.IP(ip).To4() == nil && !net.IP(ip).IsUnspecified() {
+			continue
+		}
 		if !net.IP(ip).Equal(host) && !net.IP(ip).IsUnspecified() && !host.IsUnspecified() {
 			continue
 		}

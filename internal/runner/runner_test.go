@@ -317,6 +317,10 @@ func TestDetectPortFromOutput(t *testing.T) {
 		{"Local: http://localhost:5173/", 5173, true},
 		{"ready on http://127.0.0.1:49231", 49231, true},
 		{"listening at http://0.0.0.0:8080", 8080, true},
+		{"Serving HTTP on ::1 port 8000 (http://[::1]:8000/) ...", 8000, true},
+		{"Serving HTTP on :: port 8001 (http://[::]:8001/) ...", 8001, true},
+		{"listening at http://[::2]:8080", 0, false},
+		{"listening at http://[fe80::1]:8080", 0, false},
 		{"no url here", 0, false},
 	}
 
@@ -600,7 +604,7 @@ func TestPortReachableUsesHEADWithoutGET(t *testing.T) {
 	go server.Serve(ln)
 	defer server.Close()
 
-	if !PortReachable(port) {
+	if !PortReachable("127.0.0.1", port) {
 		t.Fatal("expected port to be reachable")
 	}
 	select {
@@ -637,7 +641,7 @@ func TestPortReachableClosesIdleProbeConnection(t *testing.T) {
 	go server.Serve(ln)
 	defer server.Close()
 
-	if !PortReachable(port) {
+	if !PortReachable("127.0.0.1", port) {
 		t.Fatal("expected port to be reachable")
 	}
 	select {
@@ -763,6 +767,9 @@ func TestHelperProcess(t *testing.T) {
 	case "advertise":
 		os.Stdout.WriteString("Local: http://127.0.0.1:" + args[2] + "\n")
 		time.Sleep(2 * time.Second)
+	case "advertise-ipv6":
+		os.Stdout.WriteString("Serving HTTP on ::1 port " + args[2] + " (http://[::1]:" + args[2] + "/)\n")
+		time.Sleep(2 * time.Second)
 	case "sleep":
 		time.Sleep(2 * time.Second)
 	case "delayed-listen":
@@ -777,13 +784,29 @@ func TestHelperProcess(t *testing.T) {
 		if err != nil {
 			os.Exit(2)
 		}
+		if announce := os.Getenv("GOHERE_HELPER_ANNOUNCE"); announce != "" {
+			os.Stdout.WriteString("Local: http://" + announce + ":" + strconv.Itoa(port) + "/\n")
+		}
 		time.Sleep(delay)
-		server := &http.Server{Addr: "127.0.0.1:" + strconv.Itoa(port), Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hosts := "127.0.0.1"
+		if len(args) > 4 {
+			hosts = args[4]
+		}
+		server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNoContent)
 		})}
-		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			os.Exit(1)
+		for host := range strings.SplitSeq(hosts, ",") {
+			network := "tcp"
+			if host == "v6only" {
+				network, host = "tcp6", "::"
+			}
+			listener, err := net.Listen(network, net.JoinHostPort(host, strconv.Itoa(port)))
+			if err != nil {
+				os.Exit(1)
+			}
+			go server.Serve(listener)
 		}
+		select {}
 	case "print-env-count":
 		key := args[len(args)-1]
 		count := 0

@@ -35,6 +35,7 @@ type Config struct {
 
 type Result struct {
 	Port     int
+	Host     string
 	ctx      context.Context
 	cmd      *exec.Cmd
 	done     chan struct{}
@@ -416,13 +417,13 @@ func (r *Result) WaitReady() (err error) {
 func (r *Result) ownsServingPort(port int) bool {
 	ctx, cancel := context.WithTimeout(r.ctx, time.Second)
 	defer cancel()
-	owned, err := listenerOwned(ctx, r.listenerHost(), port, r.PID())
-	return err == nil && owned && PortReachable(port)
+	host, err := r.ownedListenerHost(ctx, port)
+	return err == nil && PortReachable(host, port)
 }
 
 func (r *Result) chosenPortAfterTimeout(timeout time.Duration) error {
 	cfg := r.config
-	if !cfg.RequireDetectedPort && cfg.ChosenPort != 0 && PortReachable(cfg.ChosenPort) {
+	if !cfg.RequireDetectedPort && cfg.ChosenPort != 0 && r.reachable(cfg.ChosenPort) {
 		return r.confirmListener(cfg.ChosenPort)
 	}
 	if !cfg.RequireDetectedPort && cfg.ChosenPort != 0 {
@@ -468,7 +469,7 @@ func waitForChosenPort(result *Result, detected <-chan int, done <-chan struct{}
 		case <-done:
 			return 0, result.startupError()
 		case <-ticker.C:
-			if PortReachable(chosenPort) {
+			if result.reachable(chosenPort) {
 				return chosenPort, nil
 			}
 		case <-timer.C:
@@ -513,13 +514,13 @@ func streamAndScan(r io.Reader, w io.Writer, detected chan<- int, wg *sync.WaitG
 	}
 }
 
-func PortReachable(port int) bool {
+func PortReachable(host string, port int) bool {
 	timeout := 200 * time.Millisecond
 	transport := &http.Transport{
 		DialContext: (&net.Dialer{Timeout: timeout}).DialContext,
 	}
 	client := http.Client{Timeout: timeout, Transport: transport}
-	resp, err := client.Head("http://127.0.0.1:" + strconv.Itoa(port))
+	resp, err := client.Head("http://" + net.JoinHostPort(host, strconv.Itoa(port)))
 	if err != nil {
 		transport.CloseIdleConnections()
 		return false
@@ -599,7 +600,7 @@ func isEnvAssignment(word string) bool {
 	return true
 }
 
-var localURLPort = regexp.MustCompile(`https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0):([0-9]{1,5})(?:[/?#\s]|$)`)
+var localURLPort = regexp.MustCompile(`https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):([0-9]{1,5})(?:[/?#\s]|$)`)
 
 var (
 	ErrProcessFinished = errors.New("process finished before a local URL was detected")
