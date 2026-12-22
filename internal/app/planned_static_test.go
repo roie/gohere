@@ -11,13 +11,48 @@ import (
 
 	"github.com/roie/gohere/internal/admin"
 	"github.com/roie/gohere/internal/cli"
+	"github.com/roie/gohere/internal/lifecycle"
 	"github.com/roie/gohere/internal/router"
 )
 
+func TestStoreStopSignalsOnlyRemovedStaticRoute(t *testing.T) {
+	for _, method := range []string{"target", "cwd"} {
+		t.Run(method, func(t *testing.T) {
+			isolateHome(t)
+			cwd := t.TempDir()
+			route := router.Route{ID: "site", Generation: 1, Mode: "static", CWD: cwd, Host: "site.localhost"}
+			replacement := route
+			replacement.Generation++
+			store := router.NewMemoryStore()
+			if err := store.Save([]router.Route{route}); err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range []router.Route{route, replacement} {
+				if err := os.MkdirAll(lifecycle.StaticRunPath(r.Ref()), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var err error
+			if method == "target" {
+				_, err = stopStoreRoutes(store, []router.Route{route})
+			} else {
+				_, err = lifecycle.StopCWDs(store, []string{cwd})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if exists(lifecycle.StaticRunPath(route.Ref())) || !exists(lifecycle.StaticRunPath(replacement.Ref())) {
+				t.Fatal("stop must notify only the removed generation")
+			}
+		})
+	}
+}
+
 func TestPlannedStaticStopsAfterRouteRemoval(t *testing.T) {
-	original := routeLeaseInterval
-	routeLeaseInterval = 10 * time.Millisecond
-	defer func() { routeLeaseInterval = original }()
+	isolateHome(t)
+	if err := os.Mkdir(router.DefaultStateDir(), 0700); err != nil {
+		t.Fatal(err)
+	}
 	item := plannedProcessItem(t, t.TempDir(), 0)
 	item.plan.Static = true
 	item.plan.StaticBindHost = "127.0.0.1"
@@ -75,8 +110,8 @@ func TestPlannedStaticStopsAfterRouteRemoval(t *testing.T) {
 		if runErr != nil {
 			t.Fatal(runErr)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("static server ignored route removal")
+	case <-time.After(2 * time.Second):
+		t.Fatal("static server still running two seconds after stop")
 	}
 	if plannedServerReachable(item.plan.Port) {
 		t.Fatal("static listener remains after stop")

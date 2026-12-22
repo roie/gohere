@@ -2766,6 +2766,7 @@ func deleteAdminRouteIdentity(ctx context.Context, client adminClient, route rou
 				}
 				return err
 			}
+			lifecycle.NotifyStaticStop(route)
 			return nil
 		}
 	}
@@ -2837,6 +2838,11 @@ func stopStoreRoutes(store router.Store, selected []router.Route) (lifecycle.Sto
 			return kept, nil
 		}); err != nil {
 			return result, err
+		}
+		for _, route := range routes {
+			if removeRefs[route.Ref()] {
+				lifecycle.NotifyStaticStop(route)
+			}
 		}
 	}
 	return result, nil

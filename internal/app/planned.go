@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -118,6 +119,12 @@ func runPlannedSingle(ctx context.Context, cmd cli.Command, plan RunPlan, client
 		if err := verifyPlannedTarget(ctx, client, route.Target, plan.OwnerEnv == "wsl"); err != nil {
 			return err
 		}
+		marker := lifecycle.StaticRunPath(route.Ref())
+		if err := os.Mkdir(marker, 0700); err == nil {
+			defer os.Remove(marker)
+		} else {
+			marker = ""
+		}
 		if _, err := lifecycleClient.ActivateRoutes(ctx, runID, pendingRefs, nil); err != nil {
 			return err
 		}
@@ -133,7 +140,7 @@ func runPlannedSingle(ctx context.Context, cmd cli.Command, plan RunPlan, client
 			return err
 		}
 		printLANShare(stdout, lanShare)
-		return waitForStaticRoute(ctx, lifecycleClient, runID, pendingRefs, stderr)
+		return waitForStaticRoute(ctx, lifecycleClient, runID, pendingRefs, marker, stderr)
 	}
 
 	plan.Env = resolveServiceEnvironment(plan.Env, service, []resolvedService{service})
@@ -262,14 +269,21 @@ var activationProcess = func(ref router.RouteRef, pid int) (router.RouteProcess,
 	return router.RouteProcess{Ref: ref, PID: pid, ProcessIdentity: identity}, nil
 }
 
-func waitForStaticRoute(ctx context.Context, client routeLifecycleClient, runID string, refs []router.RouteRef, stderr io.Writer) error {
-	ticker := time.NewTicker(routeLeaseInterval)
-	defer ticker.Stop()
+func waitForStaticRoute(ctx context.Context, client routeLifecycleClient, runID string, refs []router.RouteRef, marker string, stderr io.Writer) error {
+	var checkStop <-chan time.Time
+	if marker != "" {
+		checkStop = time.Tick(100 * time.Millisecond)
+	}
+	renew := time.Tick(routeLeaseInterval)
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-ticker.C:
+		case <-checkStop:
+			if _, err := os.Stat(marker); errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+		case <-renew:
 			if err := client.RenewRoutes(ctx, runID, refs); err != nil {
 				if routeRefMismatch(err) {
 					return nil
