@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -15,6 +16,7 @@ import (
 	appconfig "github.com/roie/gohere/internal/config"
 	"github.com/roie/gohere/internal/lifecycle"
 	"github.com/roie/gohere/internal/router"
+	"github.com/roie/gohere/internal/runner"
 	"github.com/roie/gohere/internal/tunnel"
 	"github.com/roie/gohere/internal/wsledge"
 )
@@ -74,6 +76,9 @@ func main() {
 		}
 		if err := app.Run(ctx, cmd, cwd, os.Stdout, os.Stderr); err != nil {
 			fmt.Fprintln(os.Stderr, err)
+			if exitErr, ok := errors.AsType[*runner.ProcessExitError](err); ok && exitErr.ExitCode() > 0 {
+				os.Exit(exitErr.ExitCode())
+			}
 			os.Exit(1)
 		}
 	case cli.CommandList:

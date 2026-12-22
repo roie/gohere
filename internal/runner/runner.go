@@ -25,8 +25,10 @@ type Config struct {
 	Dir                 string
 	Env                 []string
 	ChosenPort          int
+	SuggestedPort       int
 	ListenHost          string
 	RequireDetectedPort bool
+	Lazy                bool
 	Stdout              io.Writer
 	Stderr              io.Writer
 	StartupTimeout      time.Duration
@@ -40,17 +42,22 @@ type Result struct {
 	cmd      *exec.Cmd
 	done     chan struct{}
 	detected chan int
+	hints    portHints
 	config   Config
 	waitErr  error
 }
 
 const defaultChosenPortStartupDeadline = 60 * time.Second
 
+type ProcessExitError struct{ *exec.ExitError }
+
+func (e *ProcessExitError) Unwrap() error { return e.ExitError }
+
 func (r *Result) Stop() error {
 	if r == nil || r.cmd == nil || r.cmd.Process == nil {
 		return nil
 	}
-	if err := terminateProcessTree(r.cmd); err != nil && !errors.Is(err, os.ErrProcessDone) {
+	if err := r.cmd.Cancel(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		return err
 	}
 	<-r.done
@@ -363,7 +370,7 @@ func Launch(ctx context.Context, cfg Config) (*Result, error) {
 		cmd.Env = os.Environ()
 	}
 	configureProcessTree(cmd)
-	cmd.Cancel = func() error { return terminateProcessTree(cmd) }
+	cmd.Cancel = sync.OnceValue(func() error { return terminateProcessTree(cmd) })
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -377,8 +384,14 @@ func Launch(ctx context.Context, cfg Config) (*Result, error) {
 		return nil, err
 	}
 	detected := make(chan int, 1)
+	done := make(chan struct{})
+	result := &Result{ctx: ctx, cmd: cmd, done: done, detected: detected, config: cfg}
 	reportPort := func(port int) {
 		if !cfg.RequireDetectedPort && cfg.ChosenPort != 0 && port != cfg.ChosenPort {
+			return
+		}
+		if cfg.Lazy {
+			result.hints.add(port)
 			return
 		}
 		select {
@@ -389,10 +402,12 @@ func Launch(ctx context.Context, cfg Config) (*Result, error) {
 	var scanWG sync.WaitGroup
 	scanWG.Go(func() { streamAndScan(stdout, cfg.Stdout, reportPort) })
 	scanWG.Go(func() { streamAndScan(stderr, cfg.Stderr, reportPort) })
-	done := make(chan struct{})
-	result := &Result{ctx: ctx, cmd: cmd, done: done, detected: detected, config: cfg}
 	go func() {
-		result.waitErr = cmd.Wait()
+		err := cmd.Wait()
+		if exited, ok := errors.AsType[*exec.ExitError](err); ok {
+			err = &ProcessExitError{exited}
+		}
+		result.waitErr = err
 		scanWG.Wait()
 		close(done)
 	}()
@@ -401,15 +416,22 @@ func Launch(ctx context.Context, cfg Config) (*Result, error) {
 
 func (r *Result) WaitReady() (err error) {
 	defer func() {
-		if err != nil {
+		if err == nil {
+			return
+		}
+		if !r.config.Lazy {
 			select {
 			case <-r.done:
+				return
 			default:
-				r.Stop()
 			}
 		}
+		r.Stop()
 	}()
 	cfg := r.config
+	if cfg.Lazy {
+		return r.waitLazyReady()
+	}
 	timeout := cfg.StartupTimeout
 	deadline := time.After(timeout)
 	var poll <-chan time.Time
@@ -425,7 +447,7 @@ func (r *Result) WaitReady() (err error) {
 		case <-r.done:
 			return r.startupError()
 		case <-poll:
-			if r.ownsServingPort(cfg.ChosenPort) {
+			if r.servingListenerHost(cfg.ChosenPort, true) != "" {
 				return r.confirmListener(cfg.ChosenPort)
 			}
 		case <-deadline:
@@ -434,11 +456,85 @@ func (r *Result) WaitReady() (err error) {
 	}
 }
 
-func (r *Result) ownsServingPort(port int) bool {
+type portHints struct {
+	mu    sync.Mutex
+	ports []int
+}
+
+func (h *portHints) add(port int) {
+	h.mu.Lock()
+	if !slices.Contains(h.ports, port) {
+		if len(h.ports) == 8 {
+			h.ports = slices.Delete(h.ports, 0, 1)
+		}
+		h.ports = append(h.ports, port)
+	}
+	h.mu.Unlock()
+}
+
+func (h *portHints) snapshot() []int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.ports)
+}
+
+func (r *Result) waitLazyReady() error {
+	tick := time.Tick(100 * time.Millisecond)
+	for {
+		select {
+		case <-r.done:
+			return r.startupError()
+		case <-r.ctx.Done():
+			return r.ctx.Err()
+		case <-tick:
+		}
+		host, port := r.probeLazyServer()
+		if host == "" {
+			continue
+		}
+		select {
+		case <-r.done:
+			return r.startupError()
+		case <-r.ctx.Done():
+			return r.ctx.Err()
+		default:
+			r.Host, r.Port = host, port
+			return nil
+		}
+	}
+}
+
+func (r *Result) probeLazyServer() (string, int) {
+	for _, port := range r.hints.snapshot() {
+		select {
+		case <-r.done:
+			return "", 0
+		case <-r.ctx.Done():
+			return "", 0
+		default:
+		}
+		if host := r.servingListenerHost(port, false); host != "" {
+			return host, port
+		}
+	}
+	port := r.config.ChosenPort
+	if port == 0 {
+		port = r.config.SuggestedPort
+	}
+	if port != 0 && !r.config.RequireDetectedPort {
+		return r.servingListenerHost(port, true), port
+	}
+	return "", 0
+}
+
+func (r *Result) servingListenerHost(port int, requireHTTP bool) string {
 	ctx, cancel := context.WithTimeout(r.ctx, time.Second)
 	defer cancel()
 	host, err := r.ownedListenerHost(ctx, port)
-	return err == nil && PortReachable(host, port)
+	if err != nil || (requireHTTP && !PortReachable(host, port)) {
+		return ""
+	}
+	return host
 }
 
 func (r *Result) chosenPortAfterTimeout(timeout time.Duration) error {
@@ -459,18 +555,14 @@ func (r *Result) chosenPortAfterTimeout(timeout time.Duration) error {
 			return err
 		}
 	}
-	terminateProcessTree(r.cmd)
-	<-r.done
 	return ErrNoLocalURL
 }
 
 func (r *Result) startupError() error {
 	if r.waitErr == nil {
-		r.waitErr = ErrProcessFinished
-	} else {
-		r.waitErr = errors.Join(ErrProcessFailed, r.waitErr)
+		return ErrProcessFinished
 	}
-	return r.waitErr
+	return errors.Join(ErrProcessFailed, r.waitErr)
 }
 
 func waitForChosenPort(result *Result, detected <-chan int, done <-chan struct{}, chosenPort int, timeout time.Duration) (int, error) {

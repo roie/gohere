@@ -3997,6 +3997,24 @@ func TestRunReplaysChildOutputOnStartupFailure(t *testing.T) {
 	}
 }
 
+func TestLazyTaskStreamsBeforeCompletion(t *testing.T) {
+	old := startRunnerFunc
+	t.Cleanup(func() { startRunnerFunc = old })
+	var stderr strings.Builder
+	startRunnerFunc = func(ctx context.Context, cfg runner.Config) (*runner.Result, error) {
+		fmt.Fprintln(cfg.Stdout, "watching")
+		fmt.Fprintln(cfg.Stderr, "warning")
+		if stderr.String() != "watching\nwarning\n" {
+			t.Errorf("output during watch = %q", stderr.String())
+		}
+		return nil, runner.ErrProcessFinished
+	}
+	err := Run(t.Context(), cli.Command{Kind: cli.CommandRaw, Raw: []string{"watch"}}, t.TempDir(), io.Discard, &stderr)
+	if err != nil || stderr.String() != "watching\nwarning\n" {
+		t.Fatalf("finished: %q, %v", stderr.String(), err)
+	}
+}
+
 func TestRunPrintsFinishedWhenScriptExitsBeforeURL(t *testing.T) {
 	oldDefaultAdminClient := defaultAdminClientFunc
 	oldStartRunner := startRunnerFunc

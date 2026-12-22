@@ -415,25 +415,36 @@ func Run(ctx context.Context, cmd cli.Command, cwd string, stdout, stderr io.Wri
 		return runPlannedSingle(ctx, cmd, plan, adminClient, stdout, stderr)
 	}
 
-	liveStdout := newReplayWriter(32*1024, stdout)
-	liveStderr := newReplayWriter(32*1024, stderr)
+	taskOutput := &linePrefixWriter{target: stderr, atLineStart: true}
+	if _, ok := stderr.(*os.File); !ok {
+		stderr = taskOutput
+	}
+	chosenPort, suggestedPort := plan.Port, 0
+	if !plan.ManagedPort && !plan.FixedPort {
+		chosenPort = 0
+		if !plan.RequireDetectedPort {
+			suggestedPort = plan.Port
+		}
+	}
 
 	result, err := startRunnerFunc(ctx, runner.Config{
-		Command:             plan.Command,
-		Dir:                 runnerDirForRun(cmd, plan),
-		Env:                 plan.Env,
-		ChosenPort:          plan.Port,
-		ListenHost:          plan.ListenHost,
-		RequireDetectedPort: plan.RequireDetectedPort,
-		Stdout:              liveStdout,
-		Stderr:              liveStderr,
-		StartupTimeout:      15 * time.Second,
+		Command:       plan.Command,
+		Dir:           runnerDirForRun(cmd, plan),
+		Env:           plan.Env,
+		ChosenPort:    chosenPort,
+		SuggestedPort: suggestedPort,
+		ListenHost:    plan.ListenHost,
+		Lazy:          true,
+		Stdout:        taskOutput,
+		Stderr:        taskOutput,
 	})
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil
 		}
-		replayCapturedOutput(stderr, liveStdout.capture(), liveStderr.capture())
+		if !taskOutput.atLineStart {
+			fmt.Fprintln(stderr)
+		}
 		if errors.Is(err, runner.ErrProcessFinished) {
 			if cmd.ShareMode == "lan" {
 				return lanShareNoServerError(cmd)
@@ -459,7 +470,6 @@ func Run(ctx context.Context, cmd cli.Command, cwd string, stdout, stderr io.Wri
 		return err
 	}
 	defer cleanup()
-	startLiveOutput(liveStdout, liveStderr, cmd.Verbose)
 	return routeLostCause(ctx, result.Wait())
 }
 
@@ -1694,12 +1704,21 @@ func connectUnreachableError(plan RunPlan) error {
 	return errors.New(message)
 }
 
+type processFailure struct {
+	message string
+	cause   error
+}
+
+func (e processFailure) Error() string { return e.message }
+func (e processFailure) Unwrap() error { return e.cause }
+
 func formatRunError(cmd cli.Command, err error) error {
 	if errors.Is(err, runner.ErrProcessFailed) {
+		message := "gohere error: command failed."
 		if cmd.Kind == cli.CommandRun {
-			return fmt.Errorf("gohere error: script %q failed.", runName(cmd))
+			message = fmt.Sprintf("gohere error: script %q failed.", runName(cmd))
 		}
-		return errors.New("gohere error: command failed.")
+		return processFailure{message: message, cause: err}
 	}
 	if errors.Is(err, runner.ErrNoLocalURL) || strings.Contains(err.Error(), "could not detect a local URL") {
 		name := runName(cmd)

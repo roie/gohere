@@ -21,12 +21,14 @@ func terminateProcessTree(cmd *exec.Cmd) error {
 	if pid <= 0 {
 		return nil
 	}
-	err := syscall.Kill(-pid, syscall.SIGTERM)
-	if err != nil && !errorsIsProcessDone(err) {
+	if err := syscall.Kill(-pid, syscall.SIGTERM); err != nil {
+		if errorsIsProcessDone(err) {
+			return nil
+		}
 		return err
 	}
 	time.Sleep(500 * time.Millisecond)
-	err = syscall.Kill(-pid, syscall.SIGKILL)
+	err := syscall.Kill(-pid, syscall.SIGKILL)
 	if err != nil && !errorsIsProcessDone(err) {
 		return err
 	}

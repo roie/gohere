@@ -786,6 +786,17 @@ func TestHelperProcess(t *testing.T) {
 		time.Sleep(2 * time.Second)
 	case "sleep":
 		time.Sleep(2 * time.Second)
+	case "delayed-exit":
+		if args[2] != "" {
+			os.Stdout.WriteString(args[2] + "\n")
+		}
+		time.Sleep(350 * time.Millisecond)
+		os.Stdout.WriteString("task finished\n")
+		code, err := strconv.Atoi(args[3])
+		if err != nil {
+			os.Exit(2)
+		}
+		os.Exit(code)
 	case "delayed-listen":
 		if len(args) < 4 {
 			os.Exit(2)
@@ -797,6 +808,9 @@ func TestHelperProcess(t *testing.T) {
 		delay, err := time.ParseDuration(args[3])
 		if err != nil {
 			os.Exit(2)
+		}
+		if earlyURL := os.Getenv("GOHERE_HELPER_EARLY_URL"); earlyURL != "" {
+			os.Stdout.WriteString(earlyURL + "\n")
 		}
 		if announce := os.Getenv("GOHERE_HELPER_ANNOUNCE"); announce != "" {
 			os.Stdout.WriteString("Local: http://" + announce + ":" + strconv.Itoa(port) + "/\n")
