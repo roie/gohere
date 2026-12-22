@@ -57,7 +57,7 @@ gohere web    -> https://web.myrepo.localhost
 gohere worker -> https://worker.myrepo.localhost
 ```
 
-If workspace metadata exists but no child package has a `dev` script, `gohere` falls back to the current package's `dev` script. If there is no package script and the folder has `index.html`, `gohere` serves it as a static site.
+If workspace metadata exists but no child package has a `dev` script, `gohere` falls back to the current package's `dev` script. If the current package has no `dev` script and the folder has `index.html`, `gohere` serves the folder as a static site. If you name a missing script explicitly, even with `gohere dev`, gohere reports an error.
 
 Run a named package script:
 
@@ -89,7 +89,7 @@ GOHERE_API_PORT=48102
 
 Use `GOHERE_<NAME>_URL` for application configuration. `GOHERE_<NAME>_PORT` is the reserved port for each service, whether newly launched or reused. For exact upstream addresses after activation, use `gohere list --json`.
 
-Static folders and files launch no external child, so they receive no runtime environment. Explicit task-like scripts such as `build`, `lint`, and `test`, plus raw commands without routing options, start lazily without router setup or a guessed `GOHERE_URL`. If a lazy command later exposes a server, gohere registers it and prints the final URL, but the already-running child is not retroactively modified.
+Static folders and files launch no external child, so they receive no runtime environment. Explicit task-like scripts such as `build`, `lint`, and `test`, plus raw commands without routing options, start lazily without router setup or a guessed `GOHERE_URL`. These commands stream their output to stderr and can run without a server until they finish or you stop them. If a command later starts a server, gohere checks that the command owns the listener, registers the route, and prints the URL. The child's environment stays the same.
 
 Run any current package script exactly as written by naming it explicitly:
 
@@ -183,6 +183,10 @@ On Android, download the root certificate, search Settings for **Install a certi
 
 After one-time trust setup, scan the QR again or open the persistent LAN URL. Short-lived LAN leaf certificates are held in memory and rotate automatically. When sharing is configured, `gohere list` adds a `share` column: `lan: <URL>` means LAN sharing is active, `lan: unavailable` means it is configured but unusable, and `—` means it is not configured for that route. The column is hidden when no listed route has sharing configured. Setup tokens, QR data, fingerprints, firewall state, and internal lifecycle state are never displayed.
 
+If the server or network becomes unavailable, gohere keeps the LAN sharing settings but stops advertising the route. Sharing can resume when the network is eligible, the server responds, and gohere can confirm route ownership. Stopping the route removes its share. A new route with the same name needs its own `--share=lan` request.
+
+To share a static site that is already running locally, stop it with `gohere stop <host>` and restart it with `--share=lan`. The built-in static server has no separate child process that gohere can check before sharing it.
+
 Windows LAN sharing requires the selected network profile to be Private. The first share may show a Windows Firewall approval prompt. In WSL, the Windows gohere authority owns the LAN listeners, certificate, mDNS responder, and firewall rules.
 
 Devices find `.local` names with multicast DNS. Some Wi-Fi boosters, extenders, and mesh systems delay multicast by several seconds. iOS keeps asking, so the first open can be slow. Android asks once and waits two seconds. When the answer is late, Android asks the regular DNS server, gets "not found", and keeps showing `DNS_PROBE_POSSIBLE` or `ERR_NAME_NOT_RESOLVED` for that name until its DNS cache expires, which can take hours. Reconnecting the phone to Wi-Fi clears that cache. Connecting the phone and computer to the same access point avoids the delay.
@@ -243,7 +247,7 @@ npm uninstall -g gohere
 
 `gohere uninstall` first stops the router the same way. If gohere cannot confirm that the router stopped, uninstall removes nothing and explains what to check. It then removes the local service install and asks before deleting routes, logs, and token state.
 
-In WSL, `gohere uninstall` removes the WSL edge and certificate trust, and asks before removing the shared Windows router. The Windows router is kept while it still has routes.
+In WSL, `gohere uninstall` removes the WSL edge and certificate trust, and asks before removing the shared Windows router. The Windows router is kept while it still has routes. If the Linux trust store fails to refresh, run `gohere uninstall` again. The retry uses the saved certificate information even if the first attempt already removed the certificate file.
 
 ## How it works
 
