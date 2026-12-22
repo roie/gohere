@@ -277,7 +277,7 @@ func (s *Server) activeLANRoute(hostname string) (Route, bool, error) {
 }
 
 func activeLANShare(route Route, hostname string) bool {
-	if route.LANShare == nil || route.LANShare.State != LANShareActive {
+	if route.EffectiveState() != RouteStateActive || RouteLeaseExpired(route, time.Now()) || route.LANShare == nil || route.LANShare.State != LANShareActive {
 		return false
 	}
 	current, err := normalizeLANHostname(route.LANShare.Hostname)

@@ -13,10 +13,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -85,6 +87,8 @@ type LANManager struct {
 	server *Server
 	config lanManagerConfig
 
+	// Lifecycle operations may wait for mDNS callbacks, which acquire mu independently.
+	lifecycleMu      sync.Mutex
 	mu               sync.Mutex
 	iface            laninterface.Candidate
 	ingress          lanIngress
@@ -176,14 +180,8 @@ func NewLANManager(ctx context.Context, server *Server, stateDir string, routeOw
 }
 
 func selectedLANNetworkStillValid(selected laninterface.Candidate, candidates []laninterface.Candidate) bool {
-	for _, candidate := range candidates {
-		if candidate.Index != selected.Index || candidate.Prefix != selected.Prefix {
-			continue
-		}
-		_, err := laninterface.Select([]laninterface.Candidate{candidate}, nil)
-		return err == nil
-	}
-	return false
+	candidate, err := laninterface.Select(candidates, nil)
+	return err == nil && candidate.Index == selected.Index && candidate.Name == selected.Name && candidate.Prefix == selected.Prefix
 }
 
 func newLANManager(ctx context.Context, server *Server, config lanManagerConfig) *LANManager {
@@ -206,118 +204,181 @@ func newLANManager(ctx context.Context, server *Server, config lanManagerConfig)
 }
 
 func (m *LANManager) Recover(ctx context.Context) error {
-	routes, err := m.config.store.Load()
-	if err != nil {
-		return err
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+	if !m.monitorStarted && m.config.monitorInterval > 0 {
+		m.monitorStarted = true
+		go m.monitorNetwork()
 	}
-	for _, route := range routes {
-		if route.LANShare == nil {
-			continue
-		}
-		if route.LANShare.State == LANShareRemoving {
-			_ = RemoveLANShare(m.config.store, route.Ref())
-			continue
-		}
-		reason := ""
-		switch {
-		case route.EffectiveState() != RouteStateActive:
-			reason = "route is not active"
-		case RouteLeaseExpired(route, m.config.now()):
-			reason = "route owner lease expired"
-		case m.config.routeOwnerVerified == nil || !m.config.routeOwnerVerified(route):
-			reason = "route ownership could not be verified"
-		case m.config.targetReachable == nil || !m.config.targetReachable(route):
-			reason = "route target is unreachable"
-		}
-		if reason != "" {
-			_ = SuspendLANShare(m.config.store, route.Ref(), reason)
-			continue
-		}
-		if _, err := m.Create(ctx, route.Ref()); err != nil {
-			_ = SuspendLANShare(m.config.store, route.Ref(), err.Error())
-		}
-	}
-	return nil
+	return m.reconcile(ctx, true)
 }
 
-func (m *LANManager) RecoverVerified(ctx context.Context, ref RouteRef) error {
-	route, err := routeForRef(m.config.store, ref)
-	if err != nil || route.LANShare == nil {
-		return err
+func (m *LANManager) recoverRenewed(ctx context.Context, runID string, refs []RouteRef) {
+	routes, err := m.config.store.Load()
+	if err != nil || !slices.ContainsFunc(refs, func(ref RouteRef) bool {
+		route, ok := routeByRef(routes, ref)
+		return ok && renewableLANShare(route, runID)
+	}) {
+		return
 	}
-	if route.EffectiveState() != RouteStateActive {
-		return errors.New("LAN sharing requires an active route")
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+	for _, ref := range refs {
+		route, err := routeForRef(m.config.store, ref)
+		if err == nil && renewableLANShare(route, runID) {
+			_, _ = m.recoverRoute(ctx, route, true)
+		}
 	}
-	if m.config.targetReachable == nil || !m.config.targetReachable(route) {
-		_ = SuspendLANShare(m.config.store, ref, "route target is unreachable")
-		return errors.New("LAN route target is unreachable")
+}
+
+func renewableLANShare(route Route, runID string) bool {
+	return route.RunID == runID && !route.LeaseExpiresAt.IsZero() && route.LANShare != nil &&
+		(route.LANShare.State == LANShareActive || route.LANShare.State == LANShareSuspended)
+}
+
+func (m *LANManager) recoverRoute(ctx context.Context, route Route, renewed bool) (LANShareResult, error) {
+	if err := m.ctx.Err(); err != nil {
+		return LANShareResult{}, err
 	}
-	_, err = m.Create(ctx, ref)
+	ref := route.Ref()
+	registration := m.registration(ref)
+	ready := registration != nil && route.LANShare.State == LANShareActive
+	var err error
+	switch {
+	case route.EffectiveState() != RouteStateActive:
+		err = errors.New("LAN sharing requires an active route")
+	case RouteLeaseExpired(route, m.config.now()):
+		err = errors.New("route owner lease expired")
+	case !ready && !m.ownerVerified(route, renewed):
+		err = errors.New("route ownership could not be verified")
+	case m.config.targetReachable == nil || !m.config.targetReachable(route):
+		err = errors.New("route target is unreachable")
+	}
 	if err != nil {
-		_ = SuspendLANShare(m.config.store, ref, err.Error())
+		return LANShareResult{}, m.suspend(ref, err)
 	}
-	return err
+	if ready {
+		return m.resultFor(ref, registration.CurrentHostname()), nil
+	}
+	_ = m.withdraw(ref)
+	m.withdrawInvalidNetwork(ctx)
+	return m.activate(ctx, route, false)
+}
+
+func (m *LANManager) ownerVerified(route Route, renewed bool) bool {
+	if route.OwnerEnv == "wsl" || route.PID <= 0 {
+		return renewed
+	}
+	return m.config.routeOwnerVerified != nil && m.config.routeOwnerVerified(route)
 }
 
 func (m *LANManager) Create(ctx context.Context, ref RouteRef) (LANShareResult, error) {
-	m.mu.Lock()
-	if registration, ok := m.registrations[ref]; ok {
-		hostname := registration.CurrentHostname()
-		m.mu.Unlock()
-		return m.resultFor(ref, hostname), nil
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+	if err := m.ctx.Err(); err != nil {
+		return LANShareResult{}, err
 	}
-	m.mu.Unlock()
-
+	routes, err := m.config.store.Load()
+	if err != nil {
+		return LANShareResult{}, err
+	}
+	m.withdrawStale(routes)
+	m.withdrawInvalidNetwork(ctx)
 	route, err := routeForRef(m.config.store, ref)
 	if err != nil {
 		return LANShareResult{}, err
 	}
-	if route.EffectiveState() != RouteStateActive {
-		return LANShareResult{}, errors.New("LAN sharing requires an active route")
+	if route.EffectiveState() != RouteStateActive || RouteLeaseExpired(route, m.config.now()) {
+		return LANShareResult{}, errors.New("LAN sharing requires an active route with a live lease")
 	}
-	updated, err := RequestLANShare(m.config.store, ref, m.config.now())
+	if route.LANShare != nil && route.LANShare.State != LANShareRequested {
+		if route.LANShare.State == LANShareRemoving {
+			return LANShareResult{}, errors.New("LAN share is being removed")
+		}
+		return m.recoverRoute(ctx, route, false)
+	}
+	route, err = RequestLANShare(m.config.store, ref, m.config.now())
 	if err != nil {
 		return LANShareResult{}, err
 	}
-	requested := updated.LANShare.RequestedHostname
+	return m.activate(ctx, route, true)
+}
 
+func (m *LANManager) activate(ctx context.Context, route Route, initial bool) (LANShareResult, error) {
+	ref, requested := route.Ref(), route.LANShare.RequestedHostname
 	m.mu.Lock()
-	if _, exists := m.pending[requested]; exists {
-		m.mu.Unlock()
-		return LANShareResult{}, fmt.Errorf("LAN share %s is already being activated", requested)
+	for _, registration := range m.registrations {
+		if registration.RequestedHostname() == requested {
+			m.mu.Unlock()
+			return LANShareResult{}, m.activationFailed(ref, initial, fmt.Errorf("LAN hostname %s is already registered", requested))
+		}
 	}
 	if err := m.ensureNetworkLocked(ctx); err != nil {
 		m.mu.Unlock()
-		_ = RemoveLANShare(m.config.store, ref)
-		return LANShareResult{}, err
+		return LANShareResult{}, m.activationFailed(ref, initial, err)
 	}
 	responder := m.responder
 	m.pending[requested] = ref
 	m.mu.Unlock()
 
 	registration, err := responder.Register(ctx, requested)
-	if err != nil {
-		m.rollbackCreate(ref, requested)
-		return LANShareResult{}, err
-	}
 	m.mu.Lock()
-	m.registrations[ref] = registration
-	m.registrationRefs[registration.ID()] = ref
+	delete(m.pending, requested)
+	if err == nil {
+		m.registrations[ref] = registration
+	} else {
+		maps.DeleteFunc(m.registrationRefs, func(_ lanmdns.RegistrationID, owner RouteRef) bool { return owner == ref })
+	}
 	m.mu.Unlock()
+	if err != nil {
+		return LANShareResult{}, m.activationFailed(ref, initial, err)
+	}
 	return m.resultFor(ref, registration.CurrentHostname()), nil
+}
+
+func (m *LANManager) activationFailed(ref RouteRef, initial bool, cause error) error {
+	if initial {
+		return errors.Join(cause, m.withdraw(ref), removeLANShareIfPresent(m.config.store, ref))
+	}
+	return m.suspend(ref, cause)
+}
+
+func (m *LANManager) suspend(ref RouteRef, cause error) error {
+	withdrawErr := m.withdraw(ref)
+	storeErr := SuspendLANShare(m.config.store, ref, cause.Error())
+	if errors.Is(storeErr, ErrRouteRefMismatch) {
+		storeErr = nil
+	}
+	return errors.Join(cause, withdrawErr, storeErr)
+}
+
+func (m *LANManager) registration(ref RouteRef) lanmdns.Registration {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.registrations[ref]
 }
 
 func (m *LANManager) Prepare(_ context.Context, change lanmdns.Change) error {
 	m.mu.Lock()
-	ref, ok := m.registrationRefs[change.Registration]
-	if !ok {
+	defer m.mu.Unlock()
+	ref, registered := m.registrationRefs[change.Registration]
+	ok := registered
+	if !ok && change.Previous == "" {
 		ref, ok = m.pending[change.Requested]
 	}
-	iface := m.iface
-	m.mu.Unlock()
 	if !ok {
 		return fmt.Errorf("no LAN route owns mDNS registration %s", change.Registration)
 	}
+	route, err := routeForRef(m.config.store, ref)
+	if err != nil {
+		return err
+	}
+	if route.EffectiveState() != RouteStateActive || RouteLeaseExpired(route, m.config.now()) || route.LANShare == nil ||
+		route.LANShare.State == LANShareRemoving || (registered && !activeLANShare(route, change.Previous)) ||
+		(route.PID > 0 && route.OwnerEnv != "wsl" && !m.ownerVerified(route, false)) {
+		return errors.New("LAN route cannot authorize mDNS registration")
+	}
+	iface := m.iface
 	material, err := m.config.issueCertificate(change.Proposed, m.config.now())
 	if err != nil {
 		return err
@@ -355,14 +416,14 @@ func (m *LANManager) Prepare(_ context.Context, change lanmdns.Change) error {
 		Hostname: change.Proposed, InterfaceIndex: iface.Index, InterfaceName: iface.Name,
 		Address: iface.Prefix.Addr().String(), Prefix: iface.Prefix.String(),
 	}
-	if err := ActivateLANShare(m.config.store, ref, activation); err != nil {
+	if err := ActivateLANShare(m.config.store, ref, activation, m.config.now()); err != nil {
 		m.server.RemoveLANHostname(ref, change.Proposed)
 		if trust.token != "" {
 			m.server.ClearLANTrust(trust.token)
 		}
 		return err
 	}
-	m.mu.Lock()
+	m.registrationRefs[change.Registration] = ref
 	previousTrust := m.trust[ref]
 	if trust.token != "" {
 		m.trust[ref] = trust
@@ -373,7 +434,6 @@ func (m *LANManager) Prepare(_ context.Context, change lanmdns.Change) error {
 			caFingerprint: material.caFingerprint,
 		}
 	}
-	m.mu.Unlock()
 	if previousTrust.token != "" && previousTrust.token != trust.token {
 		m.server.ClearLANTrust(previousTrust.token)
 	}
@@ -383,7 +443,21 @@ func (m *LANManager) Prepare(_ context.Context, change lanmdns.Change) error {
 	return nil
 }
 
-func (m *LANManager) Remove(ctx context.Context, ref RouteRef) error {
+func (m *LANManager) Remove(_ context.Context, ref RouteRef) error {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+	return errors.Join(m.withdraw(ref), removeLANShareIfPresent(m.config.store, ref))
+}
+
+func removeLANShareIfPresent(store Store, ref RouteRef) error {
+	err := RemoveLANShare(store, ref)
+	if errors.Is(err, ErrRouteRefMismatch) {
+		return nil
+	}
+	return err
+}
+
+func (m *LANManager) withdraw(ref RouteRef) error {
 	m.mu.Lock()
 	registration := m.registrations[ref]
 	trust := m.trust[ref]
@@ -392,38 +466,33 @@ func (m *LANManager) Remove(ctx context.Context, ref RouteRef) error {
 	if registration != nil {
 		delete(m.registrations, ref)
 		delete(m.registrationRefs, registration.ID())
-		delete(m.pending, registration.RequestedHostname())
 	}
-	last := len(m.registrations) == 0
-	responder := m.responder
-	ingress := m.ingress
-	if last {
-		m.responder = nil
-		m.ingress = nil
+	var responder lanHostnameResponder
+	var ingress lanIngress
+	if len(m.registrations) == 0 {
+		responder, ingress = m.responder, m.ingress
+		m.responder, m.ingress = nil, nil
 		m.iface = laninterface.Candidate{}
 	}
 	m.mu.Unlock()
 
-	var result error
-	if registration != nil {
-		result = registration.Close(ctx)
-	}
 	m.server.RemoveLANRoute(ref)
 	if trust.token != "" {
 		m.server.ClearLANTrust(trust.token)
 	}
-	if err := RemoveLANShare(m.config.store, ref); err != nil && !errors.Is(err, ErrRouteRefMismatch) {
-		result = errors.Join(result, err)
+	var err error
+	if registration != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		err = registration.Close(ctx)
 	}
-	if last {
-		if responder != nil {
-			result = errors.Join(result, responder.Close())
-		}
-		if ingress != nil {
-			result = errors.Join(result, ingress.Close())
-		}
+	if responder != nil {
+		err = errors.Join(err, responder.Close())
 	}
-	return result
+	if ingress != nil {
+		err = errors.Join(err, ingress.Close())
+	}
+	return err
 }
 
 func (m *LANManager) Close() error {
@@ -432,34 +501,14 @@ func (m *LANManager) Close() error {
 	}
 	m.closeOnce.Do(func() {
 		m.cancel()
-		m.mu.Lock()
-		registrations := m.registrations
-		trust := m.trust
-		m.registrations = make(map[RouteRef]lanmdns.Registration)
-		m.trust = make(map[RouteRef]lanTrustRegistration)
-		m.certificates = make(map[RouteRef]lanCertificateState)
-		m.registrationRefs = make(map[lanmdns.RegistrationID]RouteRef)
-		m.pending = make(map[string]RouteRef)
-		responder, ingress := m.responder, m.ingress
-		m.responder, m.ingress = nil, nil
-		m.iface = laninterface.Candidate{}
-		m.mu.Unlock()
-
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		for ref, registration := range registrations {
-			m.closeErr = errors.Join(m.closeErr, registration.Close(ctx))
-			if registration := trust[ref]; registration.token != "" {
-				m.server.ClearLANTrust(registration.token)
+		m.lifecycleMu.Lock()
+		defer m.lifecycleMu.Unlock()
+		for _, ref := range m.registeredRefs() {
+			m.closeErr = errors.Join(m.closeErr, m.withdraw(ref))
+			err := SetLANShareState(m.config.store, ref, LANShareSuspended)
+			if !errors.Is(err, ErrRouteRefMismatch) {
+				m.closeErr = errors.Join(m.closeErr, err)
 			}
-			m.server.RemoveLANRoute(ref)
-			m.closeErr = errors.Join(m.closeErr, SetLANShareState(m.config.store, ref, LANShareSuspended))
-		}
-		if responder != nil {
-			m.closeErr = errors.Join(m.closeErr, responder.Close())
-		}
-		if ingress != nil {
-			m.closeErr = errors.Join(m.closeErr, ingress.Close())
 		}
 	})
 	return m.closeErr
@@ -491,10 +540,6 @@ func (m *LANManager) ensureNetworkLocked(ctx context.Context) error {
 	m.iface = iface
 	m.ingress = ingress
 	m.responder = responder
-	if !m.monitorStarted && m.config.monitorInterval > 0 {
-		m.monitorStarted = true
-		go m.monitorNetwork()
-	}
 	return nil
 }
 
@@ -512,52 +557,119 @@ func (m *LANManager) monitorNetwork() {
 }
 
 func (m *LANManager) reconcileNetwork(ctx context.Context) {
-	m.mu.Lock()
-	iface := m.iface
-	validator := m.config.networkStillValid
-	active := m.responder != nil
-	m.mu.Unlock()
-	if !active {
-		return
-	}
-	if validator == nil || validator(ctx, iface) {
-		m.rotateCertificates()
-		return
-	}
-	m.mu.Lock()
-	if m.responder == nil || m.iface.Index != iface.Index || m.iface.Prefix != iface.Prefix {
-		m.mu.Unlock()
-		return
-	}
-	registrations := m.registrations
-	trust := m.trust
-	responder, ingress := m.responder, m.ingress
-	m.registrations = make(map[RouteRef]lanmdns.Registration)
-	m.registrationRefs = make(map[lanmdns.RegistrationID]RouteRef)
-	m.pending = make(map[string]RouteRef)
-	m.trust = make(map[RouteRef]lanTrustRegistration)
-	m.certificates = make(map[RouteRef]lanCertificateState)
-	m.responder, m.ingress = nil, nil
-	m.iface = laninterface.Candidate{}
-	m.mu.Unlock()
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+	_ = m.reconcile(ctx, false)
+}
 
-	for ref, registration := range registrations {
-		_ = registration.Close(ctx)
-		m.server.RemoveLANRoute(ref)
-		if trust := trust[ref]; trust.token != "" {
-			m.server.ClearLANTrust(trust.token)
+func (m *LANManager) reconcile(ctx context.Context, startup bool) error {
+	if err := m.ctx.Err(); err != nil {
+		return err
+	}
+	routes, err := m.config.store.Load()
+	if err != nil {
+		return err
+	}
+	m.withdrawStale(routes)
+	if m.withdrawInvalidNetwork(ctx) {
+		routes, err = m.config.store.Load()
+		if err != nil {
+			return err
 		}
-		_ = SuspendLANShare(m.config.store, ref, "selected LAN interface or address changed")
 	}
-	if responder != nil {
-		_ = responder.Close()
+	for _, route := range routes {
+		if route.LANShare == nil {
+			continue
+		}
+		switch route.LANShare.State {
+		case LANShareRemoving:
+			_ = removeLANShareIfPresent(m.config.store, route.Ref())
+		case LANShareRequested:
+			if startup && route.EffectiveState() == RouteStateActive && m.ownerVerified(route, false) {
+				_, _ = m.recoverRoute(ctx, route, false)
+			}
+		case LANShareActive, LANShareSuspended:
+			if m.registration(route.Ref()) == nil && (startup || (route.EffectiveState() == RouteStateActive && !RouteLeaseExpired(route, m.config.now()))) {
+				_, _ = m.recoverRoute(ctx, route, false)
+			}
+		}
 	}
-	if ingress != nil {
-		_ = ingress.Close()
+	m.mu.Lock()
+	active := len(m.registrations) > 0
+	m.mu.Unlock()
+	if active {
+		m.rotateCertificates()
 	}
-	for ref := range registrations {
-		_ = m.RecoverVerified(ctx, ref)
+	return nil
+}
+
+func (m *LANManager) registeredRefs() []RouteRef {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Collect(maps.Keys(m.registrations))
+}
+
+func (s *Server) reconcileRemovedLANShares() {
+	if s.lanManager == nil {
+		return
 	}
+	s.lanMu.RLock()
+	refs := make([]RouteRef, 0, len(s.lanRoutes))
+	for _, binding := range s.lanRoutes {
+		refs = append(refs, binding.ref)
+	}
+	s.lanMu.RUnlock()
+	if len(refs) == 0 {
+		return
+	}
+	routes, err := s.store.Load()
+	if err != nil {
+		return
+	}
+	for _, ref := range refs {
+		if _, found := routeByRef(routes, ref); !found {
+			s.lanManager.reconcileRemoved()
+			return
+		}
+	}
+}
+
+func (m *LANManager) reconcileRemoved() {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+	if routes, err := m.config.store.Load(); err == nil {
+		m.withdrawStale(routes)
+	}
+}
+
+func (m *LANManager) withdrawStale(routes []Route) {
+	for _, ref := range m.registeredRefs() {
+		route, ok := routeByRef(routes, ref)
+		if !ok || route.LANShare == nil || route.LANShare.State != LANShareActive {
+			_ = m.withdraw(ref)
+		} else if route.EffectiveState() != RouteStateActive {
+			_ = m.suspend(ref, errors.New("LAN sharing requires an active route"))
+		} else if RouteLeaseExpired(route, m.config.now()) {
+			_ = m.suspend(ref, errors.New("route owner lease expired"))
+		}
+	}
+}
+
+func (m *LANManager) withdrawInvalidNetwork(ctx context.Context) bool {
+	m.mu.Lock()
+	iface, responder := m.iface, m.responder
+	m.mu.Unlock()
+	if responder == nil || m.config.networkStillValid == nil || m.config.networkStillValid(ctx, iface) {
+		return false
+	}
+	refs := m.registeredRefs()
+	for _, ref := range refs {
+		m.server.RemoveLANRoute(ref)
+	}
+	for _, ref := range refs {
+		_ = m.suspend(ref, errors.New("selected LAN interface or address changed"))
+	}
+	return true
 }
 
 func (m *LANManager) validateCertificateMaterial(material lanCertificateMaterial) error {
@@ -681,33 +793,6 @@ func lanCertificateNotAfter(certificate tls.Certificate) time.Time {
 		return time.Time{}
 	}
 	return leaf.NotAfter.UTC()
-}
-
-func (m *LANManager) rollbackCreate(ref RouteRef, requested string) {
-	m.server.RemoveLANRoute(ref)
-	_ = RemoveLANShare(m.config.store, ref)
-	m.mu.Lock()
-	trust := m.trust[ref]
-	delete(m.trust, ref)
-	delete(m.certificates, ref)
-	delete(m.pending, requested)
-	if len(m.registrations) == 0 {
-		responder, ingress := m.responder, m.ingress
-		m.responder, m.ingress = nil, nil
-		m.iface = laninterface.Candidate{}
-		m.mu.Unlock()
-		if trust.token != "" {
-			m.server.ClearLANTrust(trust.token)
-		}
-		if responder != nil {
-			_ = responder.Close()
-		}
-		if ingress != nil {
-			_ = ingress.Close()
-		}
-		return
-	}
-	m.mu.Unlock()
 }
 
 func (m *LANManager) resultFor(ref RouteRef, hostname string) LANShareResult {

@@ -11,6 +11,7 @@ import (
 type LANShareState string
 
 var errLANConnectionTimestampFresh = errors.New("LAN connection timestamp is fresh")
+var errLANShareUnchanged = errors.New("LAN share is unchanged")
 
 const (
 	LANShareRequested LANShareState = "requested"
@@ -80,12 +81,13 @@ func SetLANShareState(store Store, ref RouteRef, next LANShareState) error {
 		if !validLANShareTransition(share.State, next) {
 			return nil, fmt.Errorf("invalid LAN share transition %s to %s", share.State, next)
 		}
-		share.State = next
+		routes[index].LANShare = new(*share)
+		routes[index].LANShare.State = next
 		return routes, nil
 	})
 }
 
-func ActivateLANShare(store Store, ref RouteRef, activation LANActivation) error {
+func ActivateLANShare(store Store, ref RouteRef, activation LANActivation, now time.Time) error {
 	hostname, err := normalizeLANHostname(activation.Hostname)
 	if err != nil {
 		return err
@@ -106,13 +108,19 @@ func ActivateLANShare(store Store, ref RouteRef, activation LANActivation) error
 		if index < 0 {
 			return nil, ErrRouteRefMismatch
 		}
-		share := routes[index].LANShare
+		route := &routes[index]
+		if route.EffectiveState() != RouteStateActive || RouteLeaseExpired(*route, now) {
+			return nil, errors.New("LAN sharing requires an active route with a live lease")
+		}
+		share := route.LANShare
 		if share == nil {
 			return nil, errors.New("route has no LAN share")
 		}
 		if share.State != LANShareActive && !validLANShareTransition(share.State, LANShareActive) {
 			return nil, fmt.Errorf("invalid LAN share transition %s to %s", share.State, LANShareActive)
 		}
+		share = new(*share)
+		route.LANShare = share
 		share.State = LANShareActive
 		share.Hostname = hostname
 		share.InterfaceIndex = activation.InterfaceIndex
@@ -138,7 +146,8 @@ func MarkLANShareConnected(store Store, ref RouteRef, now time.Time) error {
 		if !share.LastConnectedAt.IsZero() && now.Sub(share.LastConnectedAt) < time.Minute {
 			return nil, errLANConnectionTimestampFresh
 		}
-		share.LastConnectedAt = now
+		routes[index].LANShare = new(*share)
+		routes[index].LANShare.LastConnectedAt = now
 		return routes, nil
 	})
 	if errors.Is(err, errLANConnectionTimestampFresh) {
@@ -148,22 +157,32 @@ func MarkLANShareConnected(store Store, ref RouteRef, now time.Time) error {
 }
 
 func SuspendLANShare(store Store, ref RouteRef, reason string) error {
-	return UpdateStore(store, func(routes []Route) ([]Route, error) {
+	err := UpdateStore(store, func(routes []Route) ([]Route, error) {
 		index := routeRefIndex(routes, ref)
 		if index < 0 {
 			return nil, ErrRouteRefMismatch
 		}
 		share := routes[index].LANShare
-		if share == nil {
-			return routes, nil
+		if share == nil || (share.State == LANShareSuspended && share.SuspendedReason == reason) {
+			return nil, errLANShareUnchanged
 		}
 		if share.State != LANShareSuspended && !validLANShareTransition(share.State, LANShareSuspended) {
 			return nil, fmt.Errorf("invalid LAN share transition %s to %s", share.State, LANShareSuspended)
 		}
-		share.State = LANShareSuspended
-		share.SuspendedReason = reason
+		routes[index].LANShare = suspendedLANShare(share, reason)
 		return routes, nil
 	})
+	if errors.Is(err, errLANShareUnchanged) {
+		return nil
+	}
+	return err
+}
+
+func suspendedLANShare(share *LANShare, reason string) *LANShare {
+	share = new(*share)
+	share.State = LANShareSuspended
+	share.SuspendedReason = reason
+	return share
 }
 
 func RemoveLANShare(store Store, ref RouteRef) error {

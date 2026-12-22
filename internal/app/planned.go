@@ -36,6 +36,7 @@ func runPlannedSingle(ctx context.Context, cmd cli.Command, plan RunPlan, client
 			return fmt.Errorf("cannot verify the running static server for LAN sharing; run gohere stop %s, then restart with --share=lan", reusable.Host)
 		}
 		reuseRoute(&candidate, reusable)
+		candidate.ShareMode = ""
 	}
 	reservation, err := lifecycleClient.ReserveRoutes(ctx, router.ReservationRequest{RunID: runID, TTL: router.DefaultReservationTTL, Routes: []router.RouteReservation{candidate}})
 	if err != nil {
@@ -92,9 +93,6 @@ func runPlannedSingle(ctx context.Context, cmd cli.Command, plan RunPlan, client
 
 	if service.Reused {
 		if err := verifyPlannedTarget(ctx, client, route.Target, plan.OwnerEnv == "wsl"); err != nil {
-			if cmd.ShareMode != "" {
-				_ = deleteLANShare(ctx, client, route.Ref())
-			}
 			return err
 		}
 		lanShare, err = createLANShare(ctx, client, cmd, route.Ref(), stderr)

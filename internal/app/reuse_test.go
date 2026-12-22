@@ -29,6 +29,44 @@ func (c *sharingAdmin) CreateLANShare(_ context.Context, ref router.RouteRef) (r
 
 func (c *sharingAdmin) DeleteLANShare(context.Context, router.RouteRef) error { return nil }
 
+type failingReuseProbe struct {
+	sharingAdmin
+	deleted bool
+}
+
+func (c *failingReuseProbe) ProbeTarget(context.Context, string) (bool, error) {
+	c.probeCalls++
+	return c.probeCalls == 1, nil
+}
+
+func (c *failingReuseProbe) DeleteLANShare(context.Context, router.RouteRef) error {
+	c.deleted = true
+	return nil
+}
+
+func TestFailedReuseProbeKeepsExistingLANShare(t *testing.T) {
+	dir := tempProject(t, map[string]string{"package.json": `{"scripts":{"dev":"vite"}}`})
+	cmd := cli.Command{Kind: cli.CommandRun, Script: "dev", ShareMode: "lan"}
+	plan, err := PrepareRun(cmd, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.URLScheme = "https"
+	client := &failingReuseProbe{}
+	reserved, err := client.ReserveRoutes(t.Context(), router.ReservationRequest{RunID: "original", TTL: time.Minute, Routes: []router.RouteReservation{routeReservationForPlan(cmd, plan)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.ActivateRoutes(t.Context(), "original", reserved.PendingRefs(), nil); err != nil {
+		t.Fatal(err)
+	}
+	client.routes[0].LANShare.State = router.LANShareSuspended
+	err = runPlannedSingle(t.Context(), cmd, plan, client, io.Discard, io.Discard)
+	if !errors.Is(err, errTargetUnreachable) || client.deleted {
+		t.Fatalf("err=%v, deleted existing LAN share=%t", err, client.deleted)
+	}
+}
+
 func TestGroupDoesNotReuseDifferentScriptWithSameLabel(t *testing.T) {
 	dir := tempProject(t, map[string]string{"package.json": `{"scripts":{"dev:web":"vite","preview:web":"vite preview"}}`})
 	prepare := func(script string) multiRunItem {

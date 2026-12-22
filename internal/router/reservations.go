@@ -468,6 +468,9 @@ func RenewRoutes(store Store, runID string, refs []RouteRef, now time.Time, ttl 
 			if routes[index].EffectiveState() == RouteStatePending {
 				routes[index].ReservationExpiresAt = now.Add(ttl)
 			} else {
+				if share := routes[index].LANShare; share != nil && share.State == LANShareActive && RouteLeaseExpired(routes[index], now) {
+					routes[index].LANShare = suspendedLANShare(share, "route owner lease expired")
+				}
 				routes[index].LeaseExpiresAt = now.Add(ttl)
 			}
 		}

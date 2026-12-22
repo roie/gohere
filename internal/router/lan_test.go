@@ -64,7 +64,7 @@ func TestActivateLANShareStoresResolvedHostnameAndInterface(t *testing.T) {
 	}
 	if err := ActivateLANShare(store, route.Ref(), LANActivation{
 		Hostname: "shop-2.local.", InterfaceIndex: 7, InterfaceName: "Wi-Fi", Address: "192.168.1.42", Prefix: "192.168.1.42/24",
-	}); err != nil {
+	}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	routes, err := store.Load()

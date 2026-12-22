@@ -756,11 +756,21 @@ func (s *Server) handleRoutes(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		route.LANShare = nil
+		route.LaunchID = ""
 		s.storeMu.Lock()
-		defer s.storeMu.Unlock()
-		if err := UpdateStore(s.store, func(routes []Route) ([]Route, error) {
+		err = UpdateStore(s.store, func(routes []Route) ([]Route, error) {
+			if routeRefIndex(routes, route.Ref()) >= 0 {
+				id, err := newRouteID()
+				if err != nil {
+					return nil, err
+				}
+				route.ID, route.Generation = id, 1
+			}
 			return upsertRoute(routes, route)
-		}); err != nil {
+		})
+		s.storeMu.Unlock()
+		if err != nil {
 			if errors.Is(err, errRouteConflict) {
 				http.Error(w, err.Error(), http.StatusConflict)
 				return
@@ -768,6 +778,7 @@ func (s *Server) handleRoutes(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		s.reconcileRemovedLANShares()
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -843,8 +854,7 @@ func (s *Server) handleRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.storeMu.Lock()
-	defer s.storeMu.Unlock()
-	if err := UpdateStore(s.store, func(routes []Route) ([]Route, error) {
+	err = UpdateStore(s.store, func(routes []Route) ([]Route, error) {
 		filtered := routes[:0]
 		for _, route := range routes {
 			if strings.ToLower(route.Host) != host {
@@ -852,10 +862,13 @@ func (s *Server) handleRoute(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		return filtered, nil
-	}); err != nil {
+	})
+	s.storeMu.Unlock()
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	s.reconcileRemovedLANShares()
 	w.WriteHeader(http.StatusNoContent)
 }
 

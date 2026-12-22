@@ -41,6 +41,7 @@ func (s *Server) handleRouteReservations(w http.ResponseWriter, r *http.Request)
 		writeReservationError(w, err)
 		return
 	}
+	s.reconcileRemovedLANShares()
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	json.NewEncoder(w).Encode(result)
@@ -73,6 +74,7 @@ func (s *Server) handleRouteReservation(w http.ResponseWriter, r *http.Request) 
 			writeReservationError(w, err)
 			return
 		}
+		s.reconcileRemovedLANShares()
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -87,9 +89,7 @@ func (s *Server) handleRouteReservation(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		if s.lanManager != nil {
-			for _, ref := range request.Refs {
-				_ = s.lanManager.RecoverVerified(r.Context(), ref)
-			}
+			s.lanManager.recoverRenewed(r.Context(), runID, request.Refs)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	default:
@@ -151,16 +151,11 @@ func (s *Server) handleRouteRef(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ref := RouteRef{ID: id, Generation: generation}
-	if s.lanManager != nil {
-		if err := s.lanManager.Remove(r.Context(), ref); err != nil {
-			writeReservationError(w, err)
-			return
-		}
-	}
 	if err := DeleteRouteRef(s.store, ref); err != nil {
 		writeReservationError(w, err)
 		return
 	}
+	s.reconcileRemovedLANShares()
 	w.WriteHeader(http.StatusNoContent)
 }
 
