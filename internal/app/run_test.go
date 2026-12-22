@@ -1649,22 +1649,19 @@ func TestRunPlannedUsesCollisionSafeReservedHostnameInEnvironment(t *testing.T) 
 
 func TestReusableExistingRouteRequiresExactScheme(t *testing.T) {
 	dir := t.TempDir()
-	statuses := []lifecycle.RouteStatus{{
-		Route: router.Route{
-			ID: "route-1", Generation: 1, State: router.RouteStateActive,
-			Host: "app.localhost", PreferredScheme: "https",
-			Target: "http://127.0.0.1:44001", CWD: dir,
-		},
-		Status: lifecycle.RouteStatusReady,
+	routes := []router.Route{{
+		ID: "route-1", Generation: 1, State: router.RouteStateActive,
+		Host: "app.localhost", PreferredScheme: "https",
+		Target: "http://127.0.0.1:44001", CWD: dir,
 	}}
 	if route, ok := reusableExistingRoute(RunPlan{
 		Host: "app.localhost", CWD: dir, URLScheme: "http",
-	}, statuses); ok {
+	}, routes); ok {
 		t.Fatalf("reused cross-scheme route: %#v", route)
 	}
 	if route, ok := reusableExistingRoute(RunPlan{
 		Host: "app.localhost", CWD: dir, URLScheme: "https",
-	}, statuses); !ok || route.ID != "route-1" {
+	}, routes); !ok || route.ID != "route-1" {
 		t.Fatalf("matching reuse = %#v/%v", route, ok)
 	}
 }
@@ -1832,25 +1829,22 @@ func TestRunWSLReusesReadyRouteBeforeStartingRunner(t *testing.T) {
 	dir := tempProject(t, map[string]string{
 		"package.json": `{"name":"ctrltube","scripts":{"dev":"vite"}}`,
 	})
-	admin := &recordingAdminClient{statuses: []router.RouteStatus{{
-		Route: router.Route{
-			ID:              "existing-route",
-			LaunchID:        launchID("package", dir, "npm", "dev", "vite", ""),
-			Generation:      1,
-			Host:            "ctrltube.localhost",
-			PreferredScheme: "http",
-			Target:          "http://127.0.0.1:57940",
-			CWD:             dir,
-			ProjectRoot:     dir,
-			ProjectName:     "ctrltube",
-			OwnerEnv:        "wsl",
-			OwnerInstance:   "test-owner",
-			Distro:          "Ubuntu",
-			LinuxUser:       "alice",
-			RunnerID:        "existing-runner",
-			LeaseExpiresAt:  time.Now().Add(time.Minute),
-		},
-		Status: "ready",
+	admin := &recordingAdminClient{routes: []router.Route{{
+		ID:              "existing-route",
+		LaunchID:        launchID("package", dir, "npm", "dev", "vite", ""),
+		Generation:      1,
+		Host:            "ctrltube.localhost",
+		PreferredScheme: "http",
+		Target:          "http://127.0.0.1:57940",
+		CWD:             dir,
+		ProjectRoot:     dir,
+		ProjectName:     "ctrltube",
+		OwnerEnv:        "wsl",
+		OwnerInstance:   "test-owner",
+		Distro:          "Ubuntu",
+		LinuxUser:       "alice",
+		RunnerID:        "existing-runner",
+		LeaseExpiresAt:  time.Now().Add(time.Minute),
 	}}}
 	restore := stubBridgeDetection(t, bridgeStub{
 		isWSL:      true,

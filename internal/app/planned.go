@@ -310,18 +310,18 @@ func reuseRoute(candidate *router.RouteReservation, existing router.Route) {
 }
 
 func plannedReusableRoute(ctx context.Context, client adminClient, plan RunPlan) (router.Route, bool, error) {
-	statuses, err := adminRouteStatuses(ctx, client)
+	routes, err := client.Routes(ctx)
 	if err != nil {
 		if errors.Is(err, admin.ErrUnauthorized) {
 			return router.Route{}, false, staleRouterTokenError()
 		}
 		return router.Route{}, false, err
 	}
-	return verifyReusableRoute(ctx, client, plan, statuses)
+	return verifyReusableRoute(ctx, client, plan, routes)
 }
 
-func verifyReusableRoute(ctx context.Context, client adminClient, plan RunPlan, statuses []lifecycle.RouteStatus) (router.Route, bool, error) {
-	route, ok := reusableExistingRoute(plan, statuses)
+func verifyReusableRoute(ctx context.Context, client adminClient, plan RunPlan, routes []router.Route) (router.Route, bool, error) {
+	route, ok := reusableExistingRoute(plan, routes)
 	if !ok {
 		return router.Route{}, false, nil
 	}

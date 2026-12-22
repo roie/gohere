@@ -789,19 +789,29 @@ func (s *Server) handleRouteStatuses(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	statuses := make([]RouteStatus, 0, len(routes))
-	for _, route := range routes {
-		status := "starting"
-		if route.EffectiveState() != RouteStatePending {
-			status = targetStatus(route.Target)
-			if RouteLeaseExpired(route, time.Now()) && status != "dead" {
-				status = "unknown"
-			}
+	statuses := make([]RouteStatus, len(routes))
+	for i, route := range routes {
+		statuses[i] = RouteStatus{Route: route, Status: probe.StatusUnknown}
+		if route.EffectiveState() == RouteStatePending {
+			statuses[i].Status = "starting"
 		}
-		statuses = append(statuses, RouteStatus{
-			Route:  route,
-			Status: status,
-		})
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	_ = probe.Batch(ctx, len(routes), func(ctx context.Context, i int) error {
+		route := routes[i]
+		if route.EffectiveState() == RouteStatePending {
+			return nil
+		}
+		status := probe.Status(ctx, route.Target)
+		if RouteLeaseExpired(route, time.Now()) && status != probe.StatusDead {
+			status = probe.StatusUnknown
+		}
+		statuses[i].Status = status
+		return nil
+	})
+	if r.Context().Err() != nil {
+		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(statuses)
@@ -847,10 +857,6 @@ func (s *Server) handleRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-func targetStatus(target string) string {
-	return probe.TargetStatus(target)
 }
 
 func (s *Server) handleProbeTarget(w http.ResponseWriter, r *http.Request) {

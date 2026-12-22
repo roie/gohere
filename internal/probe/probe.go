@@ -1,13 +1,17 @@
 package probe
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
+
+	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -18,12 +22,35 @@ const (
 	DefaultTimeout = 500 * time.Millisecond
 )
 
-func TargetStatus(target string) string {
-	return TargetStatusWithTimeout(target, DefaultTimeout)
+func Batch(ctx context.Context, count int, check func(context.Context, int) error) error {
+	group, work := errgroup.WithContext(ctx)
+	var next atomic.Int64
+	for range min(count, 8) {
+		group.Go(func() error {
+			for work.Err() == nil {
+				i := int(next.Add(1)) - 1
+				if i >= count {
+					break
+				}
+				if err := check(work, i); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return err
+	}
+	return ctx.Err()
 }
 
-func TargetStatusWithTimeout(target string, timeout time.Duration) string {
-	resp, err := Head(target, timeout)
+func TargetStatus(target string) string {
+	return Status(context.Background(), target)
+}
+
+func Status(ctx context.Context, target string) string {
+	resp, err := head(ctx, target, DefaultTimeout)
 	if err != nil {
 		if IsDefinitiveConnectionFailure(err) {
 			return StatusDead
@@ -37,6 +64,14 @@ func TargetStatusWithTimeout(target string, timeout time.Duration) string {
 }
 
 func Head(target string, timeout time.Duration) (*http.Response, error) {
+	return head(context.Background(), target, timeout)
+}
+
+func head(ctx context.Context, target string, timeout time.Duration) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, target, nil)
+	if err != nil {
+		return nil, err
+	}
 	transport := &http.Transport{
 		DialContext: (&net.Dialer{Timeout: timeout}).DialContext,
 	}
@@ -47,7 +82,7 @@ func Head(target string, timeout time.Duration) (*http.Response, error) {
 			return http.ErrUseLastResponse
 		},
 	}
-	resp, err := client.Head(target)
+	resp, err := client.Do(req)
 	if err != nil {
 		transport.CloseIdleConnections()
 		return nil, err

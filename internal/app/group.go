@@ -58,7 +58,7 @@ func runPlannedGroup(ctx context.Context, cmdVerbose bool, items []multiRunItem,
 		}
 		seenKeys[key] = serviceDiscoverySource(item)
 	}
-	statuses, err := adminRouteStatuses(ctx, client)
+	routes, err := client.Routes(ctx)
 	if err != nil {
 		if errors.Is(err, admin.ErrUnauthorized) {
 			return staleRouterTokenError()
@@ -74,7 +74,7 @@ func runPlannedGroup(ctx context.Context, cmdVerbose bool, items []multiRunItem,
 	for i := range items {
 		plan := items[i].plan
 		candidate := routeReservationForPlan(items[i].cmd, plan)
-		existing, reused, err := verifyReusableRoute(ctx, client, plan, statuses)
+		existing, reused, err := verifyReusableRoute(ctx, client, plan, routes)
 		if err != nil {
 			return err
 		}

@@ -40,7 +40,7 @@ func TestExpiredNativeRouteIsReclaimedInsteadOfReused(t *testing.T) {
 		t.Errorf("single launch reuse=%v err=%v", reused, err)
 	}
 	candidate := routeReservationForPlan(cli.Command{}, plan)
-	if existing, reused := reusableExistingRoute(plan, statuses); reused {
+	if existing, reused := reusableExistingRoute(plan, []router.Route{route}); reused {
 		ref := existing.Ref()
 		candidate.Reuse = &ref
 	}

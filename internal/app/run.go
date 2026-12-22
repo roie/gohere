@@ -761,27 +761,27 @@ func multiScriptHost(script, baseHost string) string {
 	return project.NormalizeHostnameName(label) + "." + base + ".localhost"
 }
 
-func reusableExistingRoute(plan RunPlan, statuses []lifecycle.RouteStatus) (router.Route, bool) {
+func reusableExistingRoute(plan RunPlan, routes []router.Route) (router.Route, bool) {
 	absCWDs, err := lifecycle.AbsCWDSet([]string{plan.CWD})
 	if err != nil {
 		return router.Route{}, false
 	}
-	for _, status := range statuses {
-		if status.Status != lifecycle.RouteStatusReady && status.Status != lifecycle.RouteStatusUnknown {
+	for _, route := range routes {
+		if route.EffectiveState() != router.RouteStateActive {
 			continue
 		}
-		if !strings.EqualFold(status.Route.Host, plan.Host) {
+		if !strings.EqualFold(route.Host, plan.Host) {
 			continue
 		}
-		if status.Route.PreferredScheme != plan.URLScheme {
+		if route.PreferredScheme != plan.URLScheme {
 			continue
 		}
-		if router.RouteLeaseExpired(status.Route, time.Now()) ||
-			(status.Route.OwnerEnv == "wsl" && status.Route.LeaseExpiresAt.IsZero()) {
+		if router.RouteLeaseExpired(route, time.Now()) ||
+			(route.OwnerEnv == "wsl" && route.LeaseExpiresAt.IsZero()) {
 			continue
 		}
-		if lifecycle.RouteMatchesAnyCWD(status.Route, absCWDs) {
-			return status.Route, true
+		if lifecycle.RouteMatchesAnyCWD(route, absCWDs) {
+			return route, true
 		}
 	}
 	return router.Route{}, false
@@ -1317,12 +1317,11 @@ func companionPublicURLScheme(info companion.Info) string {
 }
 
 func ensureSingleActiveWSLOwner(ctx context.Context, client wslOwnerClient, identity wslRunIdentity) error {
-	statuses, err := client.RouteStatuses(ctx)
+	routes, err := client.Routes(ctx)
 	if err != nil {
 		return err
 	}
-	for _, status := range statuses {
-		route := status.Route
+	for _, route := range routes {
 		if route.OwnerEnv != "wsl" || route.OwnerInstance == "" || route.OwnerInstance == identity.OwnerInstance {
 			continue
 		}
@@ -1333,12 +1332,19 @@ func ensureSingleActiveWSLOwner(ctx context.Context, client wslOwnerClient, iden
 		if !router.RouteLeaseExpired(route, time.Now()) {
 			return fmt.Errorf("another WSL owner (%s) is already using the Windows gohere authority; concurrent WSL distributions or Linux users are not supported in this release", owner)
 		}
-		if status.Status == "dead" {
-			return fmt.Errorf("foreign WSL route %s from %s has an expired lease and a dead target; run gohere prune, then retry", route.Host, owner)
+		statuses, err := client.RouteStatuses(ctx)
+		if err != nil {
+			return err
 		}
-		targetStatus := strings.TrimSpace(status.Status)
-		if targetStatus == "" {
-			targetStatus = "unknown"
+		targetStatus := "unknown"
+		for _, status := range statuses {
+			if status.Route.Host == route.Host && status.Route.Ref() == route.Ref() && status.Status != "" {
+				targetStatus = status.Status
+				break
+			}
+		}
+		if targetStatus == "dead" {
+			return fmt.Errorf("foreign WSL route %s from %s has an expired lease and a dead target; run gohere prune, then retry", route.Host, owner)
 		}
 		return fmt.Errorf("foreign WSL route %s from %s has an expired lease but its target is %s; refusing automatic ownership transfer", route.Host, owner, targetStatus)
 	}
@@ -2140,11 +2146,11 @@ func List(ctx context.Context, stdout io.Writer, opts ListOptions) error {
 		if err != nil {
 			return err
 		}
-		statuses, err := resolved.Control.RouteStatuses(ctx)
+		statuses, err := adminRouteStatuses(ctx, resolved.Control)
 		if err != nil {
 			return windowsCompanionUnavailableError(err)
 		}
-		return printRouteStatuses(stdout, convertAdminStatuses(statuses), opts)
+		return printRouteStatuses(stdout, statuses, opts)
 	}
 	manager, err := resolveRouteManager(ctx)
 	if err != nil {
@@ -2579,10 +2585,20 @@ func pluralS(n int) string {
 }
 
 func adminRouteStatuses(ctx context.Context, client adminClient) ([]lifecycle.RouteStatus, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	parent := ctx
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	defer cancel()
 	if statusClient, ok := client.(routeStatusClient); ok {
 		statuses, err := statusClient.RouteStatuses(ctx)
 		if err == nil {
-			return convertAdminStatuses(statuses), nil
+			converted, err := convertAdminStatuses(ctx, statuses)
+			if errors.Is(err, context.DeadlineExceeded) && parent.Err() == nil {
+				return converted, nil
+			}
+			return converted, err
 		}
 		if errors.Is(err, admin.ErrUnauthorized) {
 			return nil, err
@@ -2598,11 +2614,7 @@ func adminRouteStatuses(ctx context.Context, client adminClient) ([]lifecycle.Ro
 	if probeClient, ok := client.(bridgeProbeClient); ok {
 		return adminProbeRouteStatuses(ctx, client, probeClient)
 	}
-	routes, err := client.Routes(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return lifecycle.RouteStatuses(routes), nil
+	return fallbackLocalRouteStatuses(ctx, client)
 }
 
 func fallbackLocalRouteStatuses(ctx context.Context, client adminClient) ([]lifecycle.RouteStatus, error) {
@@ -2610,15 +2622,14 @@ func fallbackLocalRouteStatuses(ctx context.Context, client adminClient) ([]life
 	if err != nil {
 		return nil, err
 	}
-	statuses := make([]lifecycle.RouteStatus, 0, len(routes))
-	for _, route := range routes {
-		if routeOwnedByCurrentEnv(route) {
-			statuses = append(statuses, lifecycle.RouteStatus{Route: route, Status: fallbackOwnedRouteStatus(route)})
-			continue
+	statuses := make([]router.RouteStatus, len(routes))
+	for i, route := range routes {
+		statuses[i] = router.RouteStatus{Route: route, Status: probe.StatusUnknown}
+		if route.EffectiveState() == router.RouteStatePending {
+			statuses[i].Status = string(lifecycle.RouteStatusStarting)
 		}
-		statuses = append(statuses, lifecycle.RouteStatus{Route: route, Status: lifecycle.RouteStatusUnknown})
 	}
-	return statuses, nil
+	return convertAdminStatuses(ctx, statuses)
 }
 
 func routeOwnedByCurrentEnv(route router.Route) bool {
@@ -2644,28 +2655,28 @@ func routeOwnedByCurrentEnv(route router.Route) bool {
 		route.LinuxUser == metadata.LinuxUser
 }
 
-func fallbackOwnedRouteStatus(route router.Route) lifecycle.RouteStatusKind {
+func fallbackOwnedRouteStatus(ctx context.Context, route router.Route) lifecycle.RouteStatusKind {
 	if route.PID > 0 && !lifecycle.PIDAlive(route.PID) {
 		return lifecycle.RouteStatusDead
 	}
-	return lifecycle.RouteStatusKind(probe.TargetStatus(route.Target))
+	return lifecycle.RouteStatusKind(probe.Status(ctx, route.Target))
 }
 
-func convertAdminStatuses(statuses []router.RouteStatus) []lifecycle.RouteStatus {
-	converted := make([]lifecycle.RouteStatus, 0, len(statuses))
-	for _, status := range statuses {
-		routeStatus := lifecycle.RouteStatusKind(status.Status)
-		expiredActiveLease := status.Route.EffectiveState() == router.RouteStateActive &&
-			!status.Route.LeaseExpiresAt.IsZero() && router.RouteLeaseExpired(status.Route, time.Now())
-		if routeStatus == lifecycle.RouteStatusUnknown && routeOwnedByCurrentEnv(status.Route) && !expiredActiveLease {
-			routeStatus = fallbackOwnedRouteStatus(status.Route)
+func convertAdminStatuses(ctx context.Context, statuses []router.RouteStatus) ([]lifecycle.RouteStatus, error) {
+	converted := make([]lifecycle.RouteStatus, len(statuses))
+	var unknown []int
+	for i, status := range statuses {
+		converted[i] = lifecycle.RouteStatus{Route: status.Route, Status: lifecycle.RouteStatusKind(status.Status)}
+		if status.Status == probe.StatusUnknown && !router.RouteLeaseExpired(status.Route, time.Now()) && routeOwnedByCurrentEnv(status.Route) {
+			unknown = append(unknown, i)
 		}
-		converted = append(converted, lifecycle.RouteStatus{
-			Route:  status.Route,
-			Status: routeStatus,
-		})
 	}
-	return converted
+	err := probe.Batch(ctx, len(unknown), func(ctx context.Context, i int) error {
+		status := &converted[unknown[i]]
+		status.Status = fallbackOwnedRouteStatus(ctx, status.Route)
+		return nil
+	})
+	return converted, err
 }
 
 func adminProbeRouteStatuses(ctx context.Context, client adminClient, probeClient bridgeProbeClient) ([]lifecycle.RouteStatus, error) {
@@ -2676,25 +2687,31 @@ func adminProbeRouteStatuses(ctx context.Context, client adminClient, probeClien
 	if err != nil {
 		return nil, err
 	}
-	statuses := make([]lifecycle.RouteStatus, 0, len(routes))
-	for _, route := range routes {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+	statuses := make([]lifecycle.RouteStatus, len(routes))
+	err = probe.Batch(ctx, len(routes), func(ctx context.Context, i int) error {
+		route := routes[i]
+		if route.EffectiveState() == router.RouteStatePending {
+			statuses[i] = lifecycle.RouteStatus{Route: route, Status: lifecycle.RouteStatusStarting}
+			return nil
 		}
-		reachable, err := probeClient.ProbeTarget(ctx, route.Target)
+		attempt, cancel := context.WithTimeout(ctx, time.Second)
+		reachable, err := probeClient.ProbeTarget(attempt, route.Target)
+		cancel()
 		status := lifecycle.RouteStatusUnknown
-		if err != nil {
-			if errors.Is(err, admin.ErrUnauthorized) {
-				return nil, err
-			}
-		} else if reachable {
-			status = lifecycle.RouteStatusReady
-		} else if routeOwnedByCurrentEnv(route) {
-			status = fallbackOwnedRouteStatus(route)
+		if errors.Is(err, admin.ErrUnauthorized) {
+			return err
 		}
-		statuses = append(statuses, lifecycle.RouteStatus{Route: route, Status: status})
-	}
-	return statuses, nil
+		if err == nil {
+			if reachable {
+				status = lifecycle.RouteStatusReady
+			} else if routeOwnedByCurrentEnv(route) {
+				status = fallbackOwnedRouteStatus(ctx, route)
+			}
+		}
+		statuses[i] = lifecycle.RouteStatus{Route: route, Status: status}
+		return nil
+	})
+	return statuses, err
 }
 
 func stopAdminRoutes(ctx context.Context, client adminClient, routes []router.Route) (lifecycle.StopResult, error) {
