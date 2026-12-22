@@ -3,7 +3,10 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -44,13 +47,22 @@ func TestNPMWrapperForwardsTerminationSignals(t *testing.T) {
 	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGHUP} {
 		t.Run(sig.String(), func(t *testing.T) {
 			wrapper, dir := installNPMWrapper(t)
-			cmd := exec.Command(node, wrapper)
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, node, wrapper)
 			cmd.Env = append(os.Environ(), wrapperHelperEnv+"="+dir)
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			cmd.WaitDelay = time.Second
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _ = cmd.Process.Kill() })
-			helper := waitForHelperPID(t, dir)
+			exited := make(chan error, 1)
+			go func() { exited <- cmd.Wait() }()
+			helper, err := waitForHelperPID(dir, exited)
+			if err != nil {
+				t.Fatalf("%v\n%s", errors.Join(ctx.Err(), err), stderr.String())
+			}
 			helperExited := false
 			t.Cleanup(func() {
 				if !helperExited {
@@ -61,9 +73,9 @@ func TestNPMWrapperForwardsTerminationSignals(t *testing.T) {
 			if err := cmd.Process.Signal(sig); err != nil {
 				t.Fatal(err)
 			}
-			err := cmd.Wait()
+			err = <-exited
 			if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 7 {
-				t.Fatalf("wrapper exit = %v, want the binary's exit code 7", err)
+				t.Fatalf("wrapper exit = %v, want the binary's exit code 7\n%s", errors.Join(ctx.Err(), err), stderr.String())
 			}
 			helperExited = true
 			got, err := os.ReadFile(filepath.Join(dir, "signal"))
@@ -105,16 +117,18 @@ func installNPMWrapper(t *testing.T) (string, string) {
 	return wrapper, root
 }
 
-func waitForHelperPID(t *testing.T, dir string) int {
-	t.Helper()
-	for range 200 {
-		if data, err := os.ReadFile(filepath.Join(dir, "pid")); err == nil {
-			if pid, err := strconv.Atoi(string(data)); err == nil {
-				return pid
+func waitForHelperPID(dir string, exited <-chan error) (int, error) {
+	poll := time.Tick(10 * time.Millisecond)
+	for {
+		select {
+		case err := <-exited:
+			return 0, fmt.Errorf("wrapper exited before the binary reported its PID: %v", err)
+		case <-poll:
+			if data, err := os.ReadFile(filepath.Join(dir, "pid")); err == nil {
+				if pid, err := strconv.Atoi(string(data)); err == nil && pid > 0 {
+					return pid, nil
+				}
 			}
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatal("wrapped binary did not start")
-	return 0
 }
