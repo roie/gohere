@@ -3,7 +3,6 @@ package runner
 import (
 	"bytes"
 	"strings"
-	"sync"
 	"testing"
 )
 
@@ -16,10 +15,7 @@ func TestStreamAndScanDrainsOversizedLines(t *testing.T) {
 			}
 			var output bytes.Buffer
 			detected := make(chan int, 1)
-			var wg sync.WaitGroup
-			wg.Add(1)
-			streamAndScan(strings.NewReader(input), &output, detected, &wg)
-			wg.Wait()
+			streamAndScan(strings.NewReader(input), &output, func(port int) { detected <- port })
 			if !bytes.Equal(output.Bytes(), []byte(input)) {
 				t.Fatalf("forwarded %d bytes, want %d", output.Len(), len(input))
 			}

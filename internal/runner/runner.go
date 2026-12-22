@@ -377,10 +377,18 @@ func Launch(ctx context.Context, cfg Config) (*Result, error) {
 		return nil, err
 	}
 	detected := make(chan int, 1)
+	reportPort := func(port int) {
+		if !cfg.RequireDetectedPort && cfg.ChosenPort != 0 && port != cfg.ChosenPort {
+			return
+		}
+		select {
+		case detected <- port:
+		default:
+		}
+	}
 	var scanWG sync.WaitGroup
-	scanWG.Add(2)
-	go streamAndScan(stdout, cfg.Stdout, detected, &scanWG)
-	go streamAndScan(stderr, cfg.Stderr, detected, &scanWG)
+	scanWG.Go(func() { streamAndScan(stdout, cfg.Stdout, reportPort) })
+	scanWG.Go(func() { streamAndScan(stderr, cfg.Stderr, reportPort) })
 	done := make(chan struct{})
 	result := &Result{ctx: ctx, cmd: cmd, done: done, detected: detected, config: cfg}
 	go func() {
@@ -490,9 +498,7 @@ func waitForChosenPort(result *Result, detected <-chan int, done <-chan struct{}
 	}
 }
 
-func streamAndScan(r io.Reader, w io.Writer, detected chan<- int, wg *sync.WaitGroup) {
-	defer wg.Done()
-
+func streamAndScan(r io.Reader, w io.Writer, reportPort func(int)) {
 	reader := bufio.NewReaderSize(r, 64*1024)
 	var line []byte
 	oversized := false
@@ -512,10 +518,7 @@ func streamAndScan(r io.Reader, w io.Writer, detected chan<- int, wg *sync.WaitG
 		}
 		if !oversized {
 			if port, ok := DetectPortFromOutput(string(line)); ok {
-				select {
-				case detected <- port:
-				default:
-				}
+				reportPort(port)
 			}
 		}
 		line = line[:0]

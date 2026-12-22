@@ -156,6 +156,32 @@ func TestReadinessNeverSelectsAForeignIPv6Listener(t *testing.T) {
 	}
 }
 
+func TestPlannedReadinessIgnoresUnreservedPorts(t *testing.T) {
+	for _, host := range []string{"127.0.0.1", "::1"} {
+		t.Run(host, func(t *testing.T) {
+			if host == "::1" {
+				requireIPv6Loopback(t)
+			}
+			port, err := ChooseFreePortForHost(host)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := Start(t.Context(), Config{
+				Command:    []string{os.Args[0], "-test.run=^TestHelperProcess$", "--", "delayed-listen", strconv.Itoa(port), "300ms", host},
+				Env:        []string{"GOHERE_HELPER_PROCESS=1", "GOHERE_HELPER_ANNOUNCE_EXTRA=1"},
+				ChosenPort: port, StartupTimeout: 50 * time.Millisecond, ReachabilityTimeout: 3 * time.Second,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer result.Stop()
+			if result.Port != port || result.Host != host {
+				t.Fatalf("ready at %s:%d, want reserved %s:%d", result.Host, result.Port, host, port)
+			}
+		})
+	}
+}
+
 func TestReadinessWaitsForTheOwnedFamilyAfterAnEarlyAnnouncement(t *testing.T) {
 	requireIPv6Loopback(t)
 	port, err := ChooseFreePort()

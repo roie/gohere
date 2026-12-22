@@ -12,7 +12,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -697,11 +696,8 @@ func TestRunCanRequireDetectedPort(t *testing.T) {
 func TestStreamAndScanHandlesLongLines(t *testing.T) {
 	line := strings.Repeat("x", 70*1024) + " http://localhost:5173"
 	detected := make(chan int, 1)
-	var wg sync.WaitGroup
 	var out bytes.Buffer
-	wg.Add(1)
-	streamAndScan(strings.NewReader(line+"\n"), &out, detected, &wg)
-	wg.Wait()
+	streamAndScan(strings.NewReader(line+"\n"), &out, func(port int) { detected <- port })
 
 	if !strings.Contains(out.String(), "http://localhost:5173") {
 		t.Fatal("long line was not copied to output")
@@ -804,6 +800,22 @@ func TestHelperProcess(t *testing.T) {
 		}
 		if announce := os.Getenv("GOHERE_HELPER_ANNOUNCE"); announce != "" {
 			os.Stdout.WriteString("Local: http://" + announce + ":" + strconv.Itoa(port) + "/\n")
+		}
+		if os.Getenv("GOHERE_HELPER_ANNOUNCE_EXTRA") != "" {
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				os.Exit(2)
+			}
+			if listener.Addr().(*net.TCPAddr).Port == port {
+				replacement, err := net.Listen("tcp", "127.0.0.1:0")
+				if err != nil {
+					os.Exit(2)
+				}
+				listener.Close()
+				listener = replacement
+			}
+			go http.Serve(listener, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+			os.Stdout.WriteString("Other: http://" + listener.Addr().String() + "/\n")
 		}
 		time.Sleep(delay)
 		hosts := "127.0.0.1"
