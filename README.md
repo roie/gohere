@@ -34,6 +34,12 @@ Mirrored networking uses the verified Windows loopback router directly. Separate
 
 A WSL binary installed with `go install` can reuse a compatible `gohere.exe` already available on the Windows `PATH`, but it cannot bootstrap Windows by downloading another binary. Use the npm distribution for WSL-first installation.
 
+## Upgrade notes
+
+If you use `GOHERE_<NAME>_TARGET` in v0.11.0, switch to `GOHERE_<NAME>_URL` before upgrading. For example, use `GOHERE_API_URL` instead of `GOHERE_API_TARGET` to call the API through gohere.
+
+Gohere no longer sets `GOHERE_<NAME>_TARGET` because the server can choose IPv4 or IPv6 after the child processes start. If you need the direct upstream address, run `gohere list --json` after the route is ready and read its `target` field. The port alone does not identify the address.
+
 ## Quick start
 
 `gohere` supports package projects, workspace roots, and static files.

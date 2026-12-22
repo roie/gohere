@@ -245,4 +245,5 @@ jobs:
         run: >-
           gh release create "$RELEASE_TAG"
           --title "$RELEASE_TAG"
+          --notes "[Upgrade notes]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/README.md#upgrade-notes)"
           --generate-notes
