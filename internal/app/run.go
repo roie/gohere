@@ -230,9 +230,9 @@ func prepareProjectRun(cmd cli.Command, cwd string, port int, childHost string) 
 	if currentPackageErr != nil && !errors.Is(currentPackageErr, os.ErrNotExist) {
 		return RunPlan{}, currentPackageErr
 	}
-	if cmd.Script == "dev" && staticserver.IsStaticProject(cwd) && !hasCurrentPackage {
-		host := project.NormalizeHostnameName(filepath.Base(cwd)) + ".localhost"
-		return applyRunOptions(cmd, RunPlan{Port: port, Host: host, Name: strings.TrimSuffix(host, ".localhost"), CWD: cwd, ProjectRoot: cwd, ProjectName: project.NormalizeHostnameName(filepath.Base(cwd)), Static: true})
+	staticDefault := !cmd.ExplicitScript && (cmd.Script == "dev" || cmd.Script == "") && staticserver.IsStaticProject(cwd)
+	if staticDefault && !hasCurrentPackage {
+		return prepareStaticFilePlan(cmd, cwd, "", port)
 	}
 
 	packagePath, found, err := project.FindNearestPackageJSON(cwd)
@@ -240,12 +240,11 @@ func prepareProjectRun(cmd cli.Command, cwd string, port int, childHost string) 
 		return RunPlan{}, err
 	}
 	if !found {
-		if cmd.Script != "" && cmd.Script != "dev" && staticserver.IsStaticProject(cwd) {
-			return RunPlan{}, fmt.Errorf("Static files need a file extension: %s", cmd.Script)
-		}
 		if staticserver.IsStaticProject(cwd) {
-			host := project.NormalizeHostnameName(filepath.Base(cwd)) + ".localhost"
-			return applyRunOptions(cmd, RunPlan{Port: port, Host: host, Name: strings.TrimSuffix(host, ".localhost"), CWD: cwd, ProjectRoot: cwd, ProjectName: project.NormalizeHostnameName(filepath.Base(cwd)), Static: true})
+			if cmd.Script == "dev" {
+				return RunPlan{}, missingScriptError(cmd.Script, nil)
+			}
+			return RunPlan{}, fmt.Errorf("Static files need a file extension: %s", cmd.Script)
 		}
 		return RunPlan{}, errors.New("No package.json or index.html found; use gohere -- <command>.")
 	}
@@ -256,6 +255,9 @@ func prepareProjectRun(cmd cli.Command, cwd string, port int, childHost string) 
 	}
 	scriptCommand, ok := pkg.Script(cmd.Script)
 	if !ok {
+		if staticDefault {
+			return prepareStaticFilePlan(cmd, cwd, "", port)
+		}
 		return RunPlan{}, missingScriptError(cmd.Script, pkg.AvailableScripts())
 	}
 	fixedPort := cmd.TargetPort != 0
