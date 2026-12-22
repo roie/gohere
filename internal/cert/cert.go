@@ -106,7 +106,7 @@ func (s Store) EnsureCA() (CA, error) {
 	if err := os.MkdirAll(filepath.Dir(certPath), 0700); err != nil {
 		return CA{}, err
 	}
-	if err := s.retireCertLocked(certPath); err != nil {
+	if err := s.retireCertLocked(); err != nil {
 		return CA{}, err
 	}
 	if err := writePEMFile(certPath, 0644, "CERTIFICATE", der); err != nil {
@@ -248,8 +248,8 @@ func renewalDue(cert *x509.Certificate, now time.Time) bool {
 	return cert.NotAfter.Sub(now) <= renewBefore
 }
 
-func (s Store) retireCertLocked(certPath string) error {
-	data, err := os.ReadFile(certPath)
+func (s Store) retireCertLocked() error {
+	data, err := s.readCurrentCert()
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -258,7 +258,7 @@ func (s Store) retireCertLocked(certPath string) error {
 	}
 	der, err := certificateDER(data)
 	if err != nil {
-		return fmt.Errorf("%w: %s: %v", ErrUnidentifiableCA, certPath, err)
+		return fmt.Errorf("%w: %s: %v", ErrUnidentifiableCA, s.CACertPath(), err)
 	}
 	return writeRawFile(filepath.Join(s.StateDir, "ca", retiredDirname, fingerprint(der)+".pem"), data, 0644)
 }
@@ -274,7 +274,7 @@ func certificateDER(data []byte) ([]byte, error) {
 	return block.Bytes, nil
 }
 
-func (s Store) CurrentCertDER() ([]byte, error) {
+func (s Store) readCurrentCert() ([]byte, error) {
 	certPath, keyPath, fingerprintPath := s.caPaths()
 	data, err := os.ReadFile(certPath)
 	if errors.Is(err, os.ErrNotExist) {
@@ -286,12 +286,17 @@ func (s Store) CurrentCertDER() ([]byte, error) {
 			}
 		}
 	}
+	return data, err
+}
+
+func (s Store) CurrentCertDER() ([]byte, error) {
+	data, err := s.readCurrentCert()
 	if err != nil {
 		return nil, err
 	}
 	der, err := certificateDER(data)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %s: %v", ErrUnidentifiableCA, certPath, err)
+		return nil, fmt.Errorf("%w: %s: %v", ErrUnidentifiableCA, s.CACertPath(), err)
 	}
 	return der, nil
 }

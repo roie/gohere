@@ -225,13 +225,25 @@ func enableHTTPSIfRequested(ctx context.Context, cfg Config, goos string) error 
 		return nil
 	}
 	progressf(cfg.Progress, "Setting up HTTPS certificates...\n")
+	store := localcert.Store{StateDir: cfg.StateDir}
+	if _, err := os.Stat(store.CACertPath()); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		previous, err := appconfig.Load(cfg.StateDir)
+		if err != nil {
+			return err
+		}
+		if previous.HTTPS {
+			return unidentifiableCAError(goos, store, localcert.ErrUnidentifiableCA)
+		}
+	}
 	if err := appconfig.Save(cfg.StateDir, appconfig.Config{HTTPS: false}); err != nil {
 		return err
 	}
-	store := localcert.Store{StateDir: cfg.StateDir}
 	if _, err := store.EnsureCA(); err != nil {
 		if errors.Is(err, localcert.ErrUnidentifiableCA) {
-			return unidentifiableCAError(goos, store.CACertPath(), err)
+			return unidentifiableCAError(goos, store, err)
 		}
 		return err
 	}
@@ -276,7 +288,7 @@ func removeRetiredTrust(ctx context.Context, cfg Config, goos string, store loca
 	return nil
 }
 
-func unidentifiableCAError(goos, caPath string, cause error) error {
+func unidentifiableCAError(goos string, store localcert.Store, cause error) error {
 	var steps string
 	switch goos {
 	case "linux":
@@ -286,7 +298,11 @@ func unidentifiableCAError(goos, caPath string, cause error) error {
 	default:
 		steps = "In certmgr.msc, Current User > Trusted Root Certification Authorities, find \"gohere local development CA\" entries and remove only the ones you confirm gohere installed.\n"
 	}
-	return fmt.Errorf("gohere error: %w.\nThe certificate it replaced may still be trusted, and gohere can no longer identify it.\n%sThen delete %s and run gohere setup again.", cause, steps, caPath)
+	return fmt.Errorf("gohere error: %w. The previous CA may still be trusted.\n"+
+		"Restore the original certificate to %s from a backup or the system trust store and run gohere setup again.\n"+
+		"If you cannot restore it, remove the old trust first. %s"+
+		"After you verify removal, move %s aside and set https to false in %s. Then run gohere setup again.",
+		cause, store.CACertPath(), steps, filepath.Dir(store.CACertPath()), filepath.Join(store.StateDir, appconfig.Filename))
 }
 
 func progressf(w io.Writer, format string, args ...any) {

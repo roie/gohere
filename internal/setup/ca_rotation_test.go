@@ -153,6 +153,46 @@ func TestLinuxHTTPSRepairReplacesFixedAnchorWithoutUntrust(t *testing.T) {
 	}
 }
 
+func TestHTTPSRepairRefusesToReplaceMissingCertificate(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		https     bool
+		remaining string
+	}{
+		{"missing CA directory", true, ""},
+		{"key remains", false, "ca.key"},
+		{"fingerprint remains", false, "fingerprint"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := appconfig.Save(dir, appconfig.Config{HTTPS: tc.https}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.remaining != "" {
+				if err := os.Mkdir(filepath.Join(dir, "ca"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "ca", tc.remaining), []byte("original"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg := Config{StateDir: dir, HTTPS: true, TrustCA: func(context.Context, string) error {
+				t.Fatal("trusted a replacement without identifying the old CA")
+				return nil
+			}}
+			for range 2 {
+				err := enableHTTPSIfRequested(t.Context(), cfg, "windows")
+				if !errors.Is(err, localcert.ErrUnidentifiableCA) || !strings.Contains(err.Error(), "ca.pem") {
+					t.Fatalf("repair error = %v, want missing certificate guidance", err)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(dir, "ca", "ca.pem")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("unexpected replacement certificate: %v", err)
+			}
+		})
+	}
+}
+
 func TestHTTPSRepairStopsAtUnidentifiableCertificate(t *testing.T) {
 	stateDir := t.TempDir()
 	caPath := filepath.Join(stateDir, "ca", "ca.pem")
