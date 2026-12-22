@@ -816,6 +816,24 @@ func TestPrepareNonExplicitSlashArgumentRunsScript(t *testing.T) {
 	}
 }
 
+func TestPrepareDirectoryRespectsScriptPort(t *testing.T) {
+	root := tempProject(t, map[string]string{
+		"web/package.json": `{"scripts":{"dev":"vite --port 5173"}}`,
+	})
+	cmd := cli.Command{Kind: cli.CommandRun, TargetPath: "./web"}
+	plan, err := PrepareRun(cmd, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Port != 5173 || !plan.FixedPort {
+		t.Fatalf("port = %d, fixed = %v", plan.Port, plan.FixedPort)
+	}
+	cmd.TargetPort = 4000
+	if _, err := PrepareRun(cmd, root); err == nil || !strings.Contains(err.Error(), "conflicts with script port") {
+		t.Fatalf("explicit port conflict = %v", err)
+	}
+}
+
 func TestPrepareExplicitPackageDirectoryTarget(t *testing.T) {
 	root := tempProject(t, map[string]string{
 		"package.json":          `{"name":"ctrltube","workspaces":["apps/*"]}`,

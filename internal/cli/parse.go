@@ -74,6 +74,9 @@ func Parse(args []string) (Command, error) {
 
 		switch arg {
 		case "--":
+			if sawScript {
+				return Command{}, parseError("a named script cannot be combined with a raw command after --")
+			}
 			if cmd.Connect {
 				return Command{}, parseError("+PORT cannot be combined with a command")
 			}

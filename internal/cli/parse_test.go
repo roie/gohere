@@ -201,6 +201,17 @@ func TestParseRawCommand(t *testing.T) {
 	}
 }
 
+func TestParseRejectsScriptsBeforeRawCommand(t *testing.T) {
+	for _, args := range [][]string{
+		{"gohere", "dev", "--", "--host", "localhost"},
+		{"gohere", "web", "api", "--", "node", "server.js"},
+	} {
+		if _, err := Parse(args); err == nil || !strings.Contains(err.Error(), "script") {
+			t.Errorf("Parse(%q) error = %v, want script conflict", args, err)
+		}
+	}
+}
+
 func TestParseRawCommandRequiresCommand(t *testing.T) {
 	_, err := Parse([]string{"gohere", "--"})
 	if err == nil {

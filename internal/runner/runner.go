@@ -215,9 +215,9 @@ func InjectPortArgsForHost(command string, port int, portFlag string, host strin
 		host = "127.0.0.1"
 	}
 	explicitHost := HasExplicitHostFlag(command)
-	tool := firstCommandWord(command)
+	tool := serverTool(command)
 	if HasExplicitPortFlag(command) {
-		if !explicitHost && supportsExplicitHostArg(tool, command) {
+		if !explicitHost && tool != "" && tool != "next" && tool != "wrangler" {
 			return []string{"--", "--host", host}
 		}
 		return nil
@@ -237,23 +237,23 @@ func InjectPortArgsForHost(command string, port int, portFlag string, host strin
 		return append(args, "--port", portValue, "--strictPort")
 	case tool == "next":
 		return []string{"--", "-p", portValue}
-	case tool == "rsbuild" && supportsExplicitHostArg(tool, command):
+	case tool == "rsbuild":
 		return append(args, "--port", portValue, "--strict-port")
-	case supportsExplicitHostArg(tool, command):
-		return append(args, "--port", portValue)
 	case tool == "wrangler":
 		return []string{"--", "--port", portValue}
-	default:
+	case tool == "":
 		return nil
+	default:
+		return append(args, "--port", portValue)
 	}
 }
 
 func InjectBrowserArgs(command string, args []string) []string {
-	tool := firstCommandWord(command)
+	tool := serverTool(command)
 	supported := isViteLikeTool(tool)
 	switch tool {
 	case "webpack", "webpack-cli", "webpack-dev-server", "rspack", "rsbuild":
-		supported = supportsExplicitHostArg(tool, command)
+		supported = true
 	}
 	if !supported {
 		return args
@@ -264,31 +264,43 @@ func InjectBrowserArgs(command string, args []string) []string {
 	return append(args, "--no-open")
 }
 
-func supportsExplicitHostArg(tool, command string) bool {
-	if isViteLikeTool(tool) || tool == "nuxt" {
-		return true
-	}
+func serverTool(command string) string {
 	words := commandWords(command)
+	if len(words) == 0 {
+		return ""
+	}
+	tool := words[0]
 	subcommand := ""
-	if len(words) > 1 {
+	if len(words) > 1 && !strings.HasPrefix(words[1], "-") {
 		subcommand = words[1]
 	}
+	var server bool
 	switch tool {
-	case "ng", "vue-cli-service":
-		return subcommand == "serve"
-	case "webpack", "webpack-cli":
-		return subcommand == "serve"
+	case "vite":
+		server = subcommand != "build" && subcommand != "optimize"
+	case "astro", "svelte-kit", "vp":
+		server = subcommand == "dev" || subcommand == "preview"
+	case "nuxt":
+		server = subcommand == "" || subcommand == "dev" || subcommand == "preview"
+	case "next":
+		server = subcommand == "" || subcommand == "dev" || subcommand == "start"
+	case "wrangler":
+		server = subcommand == "dev" || (subcommand == "pages" && len(words) > 2 && words[2] == "dev")
+	case "ng", "vue-cli-service", "webpack", "webpack-cli":
+		server = subcommand == "serve"
 	case "webpack-dev-server":
-		return true
+		server = true
 	case "rspack":
-		return subcommand == "dev" || subcommand == "serve" || subcommand == "s" || subcommand == "preview"
+		server = subcommand == "dev" || subcommand == "serve" || subcommand == "s" || subcommand == "preview"
 	case "rsbuild":
-		return subcommand == "" || strings.HasPrefix(subcommand, "-") || subcommand == "dev" || subcommand == "preview"
+		server = subcommand == "" || subcommand == "dev" || subcommand == "preview"
 	case "parcel":
-		return subcommand != "build" && subcommand != "watch" && subcommand != "help"
-	default:
-		return false
+		server = subcommand != "build" && subcommand != "watch" && subcommand != "help"
 	}
+	if server {
+		return tool
+	}
+	return ""
 }
 
 func isViteLikeTool(tool string) bool {
@@ -542,13 +554,6 @@ func DetectPortFromOutput(line string) (int, bool) {
 		return 0, false
 	}
 	return port, true
-}
-
-func firstCommandWord(command string) string {
-	if words := commandWords(command); len(words) > 0 {
-		return words[0]
-	}
-	return ""
 }
 
 func commandWords(command string) []string {

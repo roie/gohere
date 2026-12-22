@@ -142,6 +142,9 @@ func TestInjectPortArgs(t *testing.T) {
 		want     []string
 	}{
 		{"vite", "vite --clearScreen false", "", []string{"--", "--host", "127.0.0.1", "--port", "49231", "--strictPort"}},
+		{"vite project root", "vite ./web", "", []string{"--", "--host", "127.0.0.1", "--port", "49231", "--strictPort"}},
+		{"next start", "next start", "", []string{"--", "-p", "49231"}},
+		{"wrangler pages", "wrangler pages dev dist", "", []string{"--", "--port", "49231"}},
 		{"svelte kit", "svelte-kit dev", "", []string{"--", "--host", "127.0.0.1", "--port", "49231", "--strictPort"}},
 		{"svelte sync then vite", "svelte-kit sync && vite dev", "", []string{"--", "--host", "127.0.0.1", "--port", "49231", "--strictPort"}},
 		{"multiple preparation steps", "pnpm lint && pnpm generate && env NODE_ENV=development astro dev", "", []string{"--", "--host", "127.0.0.1", "--port", "49231", "--strictPort"}},
@@ -197,6 +200,21 @@ func TestInjectPortArgs(t *testing.T) {
 				t.Fatalf("InjectPortArgs() = %#v, want %#v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestNonServerCommandsDoNotReceiveServerFlags(t *testing.T) {
+	for _, command := range []string{
+		"vite build", "tsc -b && vite build", "vite build --port 5000", "vite optimize",
+		"svelte-kit sync", "astro build", "astro check", "vp build", "vp test",
+		"next build", "nuxt generate", "wrangler deploy",
+	} {
+		if got := InjectPortArgs(command, 49231, ""); len(got) != 0 {
+			t.Errorf("%q received %q", command, got)
+		}
+		if got := InjectBrowserArgs(command, nil); len(got) != 0 {
+			t.Errorf("%q received %q", command, got)
+		}
 	}
 }
 

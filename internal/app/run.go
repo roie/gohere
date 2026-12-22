@@ -187,8 +187,8 @@ func prepareRunWithHost(cmd cli.Command, cwd, childHost string) (RunPlan, error)
 		})
 	}
 
-	env := runner.ChildEnvForHost(childBaseEnv(), port, childHost)
 	if cmd.Kind == cli.CommandRaw {
+		env := runner.ChildEnvForHost(childBaseEnv(), port, childHost)
 		command := append([]string(nil), cmd.Raw...)
 		if cmd.Open {
 			command = runner.InjectBrowserArgs(strings.Join(cmd.Raw, " "), command)
@@ -213,6 +213,10 @@ func prepareRunWithHost(cmd cli.Command, cwd, childHost string) (RunPlan, error)
 	if isFileTarget(cmd) {
 		return prepareStaticFileTarget(cmd, cwd, port)
 	}
+	return prepareProjectRun(cmd, cwd, port, childHost)
+}
+
+func prepareProjectRun(cmd cli.Command, cwd string, port int, childHost string) (RunPlan, error) {
 	currentPackagePath := filepath.Join(cwd, "package.json")
 	_, currentPackageErr := os.Stat(currentPackagePath)
 	hasCurrentPackage := currentPackageErr == nil
@@ -253,9 +257,9 @@ func prepareRunWithHost(cmd cli.Command, cwd, childHost string) (RunPlan, error)
 			return RunPlan{}, fmt.Errorf("requested port %d conflicts with script port %d; use the same port or remove :%d", cmd.TargetPort, explicitPort, cmd.TargetPort)
 		}
 		port = explicitPort
-		env = runner.ChildEnvForHost(childBaseEnv(), port, childHost)
 		fixedPort = true
 	}
+	env := runner.ChildEnvForHost(childBaseEnv(), port, childHost)
 
 	pm, _, err := project.DetectPackageManager(projectDir(packagePath))
 	if err != nil {
@@ -1584,8 +1588,7 @@ func preparePathTarget(cmd cli.Command, cwd string, port int, childHost string) 
 	targetCmd.Script = "dev"
 	targetCmd.Scripts = nil
 	targetCmd.ExplicitScript = false
-	targetCmd.TargetPort = port
-	return prepareRunWithHost(targetCmd, targetPath, childHost)
+	return prepareProjectRun(targetCmd, targetPath, port, childHost)
 }
 
 func resolvePathTarget(cwd, input string) (string, os.FileInfo, error) {
