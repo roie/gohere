@@ -67,6 +67,8 @@ gohere dev:web
 
 For package scripts, gohere sets the port automatically for Vite, SvelteKit, Astro, Vite+, Next.js, Nuxt, and Wrangler. It also supports Angular CLI (`ng serve`), webpack-dev-server, Parcel, Vue CLI, Rsbuild, and Rspack.
 
+Running the same server command again can reuse its route. If the same project already uses the hostname for a different script, command, or incompatible port, gohere reports a conflict instead of sharing or replacing that server. Stop the existing route with `gohere stop <host>` first. This also applies to routes from older versions that lack launch identity.
+
 Run multiple server scripts:
 
 ```bash

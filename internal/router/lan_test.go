@@ -136,6 +136,7 @@ func TestReserveRoutesAddsLANIntentWhenReusingRoute(t *testing.T) {
 	now := time.Date(2026, 7, 18, 18, 30, 0, 0, time.UTC)
 	store := NewMemoryStore()
 	initial, err := ReserveRoutes(store, ReservationRequest{RunID: "run-1", TTL: time.Minute, Routes: []RouteReservation{{
+		LaunchID:    "shop",
 		DesiredHost: "shop.localhost", PreferredScheme: "https", Target: "http://127.0.0.1:5173", CWD: "/project", OwnerCWD: "/project",
 	}}}, now)
 	if err != nil {
@@ -149,7 +150,7 @@ func TestReserveRoutesAddsLANIntentWhenReusingRoute(t *testing.T) {
 	activeRef := active[0].Ref()
 	reused, err := ReserveRoutes(store, ReservationRequest{RunID: "run-2", TTL: time.Minute, Routes: []RouteReservation{{
 		DesiredHost: "shop.localhost", PreferredScheme: "https", Target: "http://127.0.0.1:5173", CWD: "/project", OwnerCWD: "/project",
-		Reuse: &activeRef, ShareMode: "lan",
+		LaunchID: "shop", Reuse: &activeRef, ShareMode: "lan",
 	}}}, now.Add(30*time.Second))
 	if err != nil {
 		t.Fatal(err)

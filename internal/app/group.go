@@ -74,18 +74,12 @@ func runPlannedGroup(ctx context.Context, cmdVerbose bool, items []multiRunItem,
 	for i := range items {
 		plan := items[i].plan
 		candidate := routeReservationForPlan(items[i].cmd, plan)
-		reused := false
-		if existing, found := reusableExistingRoute(plan, statuses); found && existing.ID != "" && existing.Generation != 0 {
-			if !plan.FixedPort || plannedTargetMatches(plan, existing.Target) {
-				if verifyPlannedTarget(ctx, client, existing.Target, plan.OwnerEnv == "wsl") == nil {
-					ref := existing.Ref()
-					candidate.Reuse = &ref
-					candidate.Target = existing.Target
-					candidate.ProjectRoot = ""
-					candidate.ProjectName = ""
-					reused = true
-				}
-			}
+		existing, reused, err := verifyReusableRoute(ctx, client, plan, statuses)
+		if err != nil {
+			return err
+		}
+		if reused {
+			reuseRoute(&candidate, existing)
 		}
 		if !reused && !plan.ManagedPort && !plan.FixedPort {
 			return fmt.Errorf("gohere error: %s does not expose a controllable port; run it separately with :PORT or use --port-flag", serviceDiscoverySource(items[i]))

@@ -59,9 +59,10 @@ func plannedProcessItem(t *testing.T, root string, index int) multiRunItem {
 		t.Fatal(err)
 	}
 	return multiRunItem{cmd: cli.Command{Kind: cli.CommandRun, Script: fmt.Sprintf("dev%d", index), HTTP: true}, plan: RunPlan{
-		Command: []string{os.Args[0], "-test.run=^TestPlannedProcessHelper$"},
-		Env:     append(os.Environ(), "GOHERE_PLANNED_MODE=wrapper", "GOHERE_PLANNED_ROOT="+filepath.Join(dir, "root.pid"), "GOHERE_PLANNED_CHILD="+filepath.Join(dir, "child.pid")),
-		CWD:     dir, Name: fmt.Sprintf("service%d", index), Host: fmt.Sprintf("service%d.localhost", index), Port: port,
+		LaunchID: fmt.Sprintf("service%d", index),
+		Command:  []string{os.Args[0], "-test.run=^TestPlannedProcessHelper$"},
+		Env:      append(os.Environ(), "GOHERE_PLANNED_MODE=wrapper", "GOHERE_PLANNED_ROOT="+filepath.Join(dir, "root.pid"), "GOHERE_PLANNED_CHILD="+filepath.Join(dir, "child.pid")),
+		CWD:      dir, Name: fmt.Sprintf("service%d", index), Host: fmt.Sprintf("service%d.localhost", index), Port: port,
 		URLScheme: "http", RouteTargetHost: "127.0.0.1", ListenHost: "127.0.0.1", ManagedPort: true, ProjectRoot: root, ProjectName: "workspace",
 	}}
 }
@@ -82,7 +83,7 @@ func TestPlannedLaunchFailureStopsOnlyNewProcesses(t *testing.T) {
 				if !ok {
 					t.Fatal("missing unrelated process identity")
 				}
-				existing := router.Route{ID: "reused", Generation: 3, State: router.RouteStateActive, Host: reused.plan.Host, PreferredScheme: "http", Target: routeTarget("127.0.0.1", result.Port), CWD: reused.plan.CWD, PID: result.PID(), ProcessIdentity: identity, OwnerEnv: runOwnerEnv()}
+				existing := router.Route{ID: "reused", LaunchID: reused.plan.LaunchID, Generation: 3, State: router.RouteStateActive, Host: reused.plan.Host, PreferredScheme: "http", Target: routeTarget("127.0.0.1", result.Port), CWD: reused.plan.CWD, PID: result.PID(), ProcessIdentity: identity, OwnerEnv: runOwnerEnv()}
 				store := router.NewMemoryStore()
 				if err := store.Save([]router.Route{existing}); err != nil {
 					t.Fatal(err)

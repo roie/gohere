@@ -153,7 +153,7 @@ func TestPlannedIPv6LoopbackNeverActivatesOnARouterWithoutV4(t *testing.T) {
 			if !ok {
 				t.Fatal("missing reused process identity")
 			}
-			existing := router.Route{ID: "reused", Generation: 3, State: router.RouteStateActive, Host: reused.plan.Host, PreferredScheme: "http", Target: routeTarget("127.0.0.1", result.Port), CWD: reused.plan.CWD, PID: result.PID(), ProcessIdentity: identity, OwnerEnv: runOwnerEnv()}
+			existing := router.Route{ID: "reused", LaunchID: reused.plan.LaunchID, Generation: 3, State: router.RouteStateActive, Host: reused.plan.Host, PreferredScheme: "http", Target: routeTarget("127.0.0.1", result.Port), CWD: reused.plan.CWD, PID: result.PID(), ProcessIdentity: identity, OwnerEnv: runOwnerEnv()}
 			store := router.NewMemoryStore()
 			if err := store.Save([]router.Route{existing}); err != nil {
 				t.Fatal(err)
@@ -256,7 +256,7 @@ func TestFixedPortReuseMatchesAnIPv6LoopbackRoute(t *testing.T) {
 			if !ok {
 				t.Fatal("missing process identity")
 			}
-			existing := router.Route{ID: "running", Generation: 2, State: router.RouteStateActive, Host: item.plan.Host, PreferredScheme: "http", Target: routeTarget("::1", item.plan.Port), CWD: item.plan.CWD, ProjectRoot: item.plan.ProjectRoot, ProjectName: item.plan.ProjectName, PID: result.PID(), ProcessIdentity: identity, OwnerEnv: runOwnerEnv()}
+			existing := router.Route{ID: "running", LaunchID: item.plan.LaunchID, Generation: 2, State: router.RouteStateActive, Host: item.plan.Host, PreferredScheme: "http", Target: routeTarget("::1", item.plan.Port), CWD: item.plan.CWD, ProjectRoot: item.plan.ProjectRoot, ProjectName: item.plan.ProjectName, PID: result.PID(), ProcessIdentity: identity, OwnerEnv: runOwnerEnv()}
 			store := router.NewMemoryStore()
 			if err := store.Save([]router.Route{existing}); err != nil {
 				t.Fatal(err)

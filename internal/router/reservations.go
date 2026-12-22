@@ -26,6 +26,7 @@ type ReservationRequest struct {
 }
 
 type RouteReservation struct {
+	LaunchID        string    `json:"launchId,omitempty"`
 	DesiredHost     string    `json:"desiredHost"`
 	Service         string    `json:"service,omitempty"`
 	PreferredScheme string    `json:"preferredScheme,omitempty"`
@@ -109,13 +110,18 @@ func schemeConflictForRoute(route Route, candidate RouteReservation) error {
 	}
 }
 
-func routeSchemeConflict(routes []Route, candidate RouteReservation) error {
+func reservationConflict(routes []Route, candidate RouteReservation) error {
 	for _, route := range routes {
-		if route.Host != candidate.DesiredHost || !reservationOwnerMatches(route, candidate) {
+		if route.Host != candidate.DesiredHost || !sameOwnerCWD(route, Route{CWD: candidate.CWD, OwnerCWD: candidate.OwnerCWD}) {
 			continue
 		}
-		if err := schemeConflictForRoute(route, candidate); err != nil {
-			return err
+		if reservationOwnerMatches(route, candidate) {
+			if err := schemeConflictForRoute(route, candidate); err != nil {
+				return err
+			}
+		}
+		if candidate.Reuse == nil && (candidate.LaunchID != "" || route.LaunchID != "") {
+			return fmt.Errorf("%w: %s is already in use; stop it before starting another command", ErrReservationConflict, route.Host)
 		}
 	}
 	return nil
@@ -161,6 +167,10 @@ func ReserveRoutes(store Store, request ReservationRequest, now time.Time) (Rese
 				if err := schemeConflictForRoute(existing, candidate); err != nil {
 					return nil, err
 				}
+				if existing.Host != candidate.DesiredHost || existing.LaunchID == "" || existing.LaunchID != candidate.LaunchID ||
+					existing.Target != candidate.Target || existing.OwnerInstance != candidate.OwnerInstance || existing.OwnerEnv != candidate.OwnerEnv {
+					return nil, fmt.Errorf("%w: cannot verify the same launch for %s; stop it before retrying", ErrReservationConflict, existing.Host)
+				}
 				if candidate.ShareMode == "lan" && existing.LANShare == nil {
 					existing.LANShare = requestedLANShare(candidate.ShareMode, existing.Host, now)
 					routes[routeRefIndex(routes, existing.Ref())] = existing
@@ -168,11 +178,12 @@ func ReserveRoutes(store Store, request ReservationRequest, now time.Time) (Rese
 				existingCopy := existing
 				reused[i] = &existingCopy
 			}
-			if err := routeSchemeConflict(logicalRoutes, candidate); err != nil {
+			if err := reservationConflict(logicalRoutes, candidate); err != nil {
 				return nil, err
 			}
 			logicalRoutes = append(logicalRoutes, Route{
 				Host:            candidate.DesiredHost,
+				LaunchID:        candidate.LaunchID,
 				PreferredScheme: candidate.PreferredScheme,
 				CWD:             candidate.CWD,
 				OwnerCWD:        candidate.OwnerCWD,
@@ -226,6 +237,7 @@ func ReserveRoutes(store Store, request ReservationRequest, now time.Time) (Rese
 				ID:                   id,
 				Generation:           1,
 				RunID:                request.RunID,
+				LaunchID:             candidate.LaunchID,
 				State:                RouteStatePending,
 				LANShare:             requestedLANShare(candidate.ShareMode, finalHost, now),
 				Service:              candidate.Service,

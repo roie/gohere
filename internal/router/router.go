@@ -61,6 +61,7 @@ type RouteRef struct {
 }
 
 type Route struct {
+	LaunchID             string     `json:"launchId,omitempty"`
 	ID                   string     `json:"id,omitempty"`
 	Generation           uint64     `json:"generation,omitempty"`
 	RunID                string     `json:"runId,omitempty"`

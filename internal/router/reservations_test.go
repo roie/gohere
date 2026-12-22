@@ -110,14 +110,35 @@ func TestReserveRoutesBatchFailureDoesNotMutateStore(t *testing.T) {
 	}
 }
 
+func TestReservationRejectsOtherLaunchBeforeSharing(t *testing.T) {
+	store := NewMemoryStore()
+	existing := Route{ID: "running", Generation: 1, LaunchID: "dev", Host: "app.localhost", PreferredScheme: "https", Target: "http://127.0.0.1:44001", CWD: "/app"}
+	if err := store.Save([]Route{existing}); err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []*RouteRef{nil, new(existing.Ref())} {
+		candidate := RouteReservation{DesiredHost: existing.Host, PreferredScheme: "https", LaunchID: "preview", Target: existing.Target, CWD: existing.CWD, ShareMode: "lan", Reuse: ref}
+		if ref == nil {
+			candidate.Target = "http://127.0.0.1:44002"
+		}
+		_, err := ReserveRoutes(store, ReservationRequest{RunID: "new", TTL: time.Minute, Routes: []RouteReservation{candidate}}, time.Now())
+		if !errors.Is(err, ErrReservationConflict) || !strings.Contains(err.Error(), "stop") {
+			t.Fatalf("reuse %v: %v", ref, err)
+		}
+		if routes, err := store.Load(); err != nil || !reflect.DeepEqual(routes, []Route{existing}) {
+			t.Fatalf("routes after conflict: %+v, %v", routes, err)
+		}
+	}
+}
+
 func TestReserveRoutesReusesOnlyMatchingPreprobedRef(t *testing.T) {
 	store := NewMemoryStore()
-	existing := Route{ID: "route-1", Generation: 4, State: RouteStateActive, PreferredScheme: "https", Host: "web.localhost", Target: "http://127.0.0.1:43001", CWD: "/work/web", ProjectRoot: "/work", ProjectName: "work"}
+	existing := Route{LaunchID: "web", ID: "route-1", Generation: 4, State: RouteStateActive, PreferredScheme: "https", Host: "web.localhost", Target: "http://127.0.0.1:43001", CWD: "/work/web", ProjectRoot: "/work", ProjectName: "work"}
 	if err := store.Save([]Route{existing}); err != nil {
 		t.Fatal(err)
 	}
 	ref := existing.Ref()
-	result, err := ReserveRoutes(store, ReservationRequest{RunID: "run-b", TTL: time.Minute, Routes: []RouteReservation{{DesiredHost: "web.localhost", PreferredScheme: "https", Target: "http://127.0.0.1:43002", CWD: "/work/web", ProjectRoot: "/work", ProjectName: "work", Reuse: &ref}}}, time.Now().UTC())
+	result, err := ReserveRoutes(store, ReservationRequest{RunID: "run-b", TTL: time.Minute, Routes: []RouteReservation{{DesiredHost: "web.localhost", PreferredScheme: "https", LaunchID: "web", Target: existing.Target, CWD: "/work/web", ProjectRoot: "/work", ProjectName: "work", Reuse: &ref}}}, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}

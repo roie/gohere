@@ -32,8 +32,10 @@ func runPlannedSingle(ctx context.Context, cmd cli.Command, plan RunPlan, client
 	if reusable, ok, err := plannedReusableRoute(ctx, client, plan); err != nil {
 		return err
 	} else if ok {
-		ref := reusable.Ref()
-		candidate.Reuse = &ref
+		if plan.Static && cmd.ShareMode == "lan" && reusable.PID == 0 {
+			return fmt.Errorf("cannot verify the running static server for LAN sharing; run gohere stop %s, then restart with --share=lan", reusable.Host)
+		}
+		reuseRoute(&candidate, reusable)
 	}
 	reservation, err := lifecycleClient.ReserveRoutes(ctx, router.ReservationRequest{RunID: runID, TTL: router.DefaultReservationTTL, Routes: []router.RouteReservation{candidate}})
 	if err != nil {
@@ -291,13 +293,20 @@ func routeReservationForPlan(cmd cli.Command, plan RunPlan) router.RouteReservat
 		ownerEnv = runOwnerEnv()
 	}
 	return router.RouteReservation{
-		DesiredHost: plan.Host, Service: plan.Name, PreferredScheme: plan.URLScheme, URLPath: plan.URLPath,
+		LaunchID: plan.LaunchID, DesiredHost: plan.Host, Service: plan.Name, PreferredScheme: plan.URLScheme, URLPath: plan.URLPath,
 		Target: routeTarget(plan.RouteTargetHost, plan.Port), CWD: plan.CWD,
 		ProjectRoot: plan.ProjectRoot, ProjectName: plan.ProjectName, Source: plan.RouteSource,
 		OwnerCWD: plan.CWD, OwnerEnv: ownerEnv, OwnerInstance: plan.OwnerInstance,
 		Distro: plan.Distro, LinuxUser: plan.LinuxUser, RunnerID: plan.RunnerID,
 		Mode: runMode(cmd, plan), ShareMode: cmd.ShareMode, ListenTarget: routeTarget(plan.ListenHost, plan.Port),
 	}
+}
+
+func reuseRoute(candidate *router.RouteReservation, existing router.Route) {
+	candidate.Reuse = new(existing.Ref())
+	candidate.Target = existing.Target
+	candidate.ProjectRoot = existing.ProjectRoot
+	candidate.ProjectName = existing.ProjectName
 }
 
 func plannedReusableRoute(ctx context.Context, client adminClient, plan RunPlan) (router.Route, bool, error) {
@@ -308,12 +317,21 @@ func plannedReusableRoute(ctx context.Context, client adminClient, plan RunPlan)
 		}
 		return router.Route{}, false, err
 	}
+	return verifyReusableRoute(ctx, client, plan, statuses)
+}
+
+func verifyReusableRoute(ctx context.Context, client adminClient, plan RunPlan, statuses []lifecycle.RouteStatus) (router.Route, bool, error) {
 	route, ok := reusableExistingRoute(plan, statuses)
-	if !ok || (plan.FixedPort && !plannedTargetMatches(plan, route.Target)) {
+	if !ok {
 		return router.Route{}, false, nil
 	}
+	if route.LaunchID == "" || route.LaunchID != plan.LaunchID || route.ID == "" || route.Generation == 0 ||
+		(plan.FixedPort && !plannedTargetMatches(plan, route.Target)) ||
+		(route.PID > 0 && (!routeOwnedByCurrentEnv(route) || !lifecycle.RouteProcessVerified(route))) {
+		return router.Route{}, false, fmt.Errorf("route %s cannot be verified as the same launch; run gohere stop %s before retrying", route.Host, route.Host)
+	}
 	if err := verifyPlannedTarget(ctx, client, route.Target, plan.OwnerEnv == "wsl"); err != nil {
-		return router.Route{}, false, nil
+		return router.Route{}, false, fmt.Errorf("route %s cannot be reused; stop it before retrying: %w", route.Host, err)
 	}
 	return route, true, nil
 }

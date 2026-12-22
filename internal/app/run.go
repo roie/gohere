@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	cryptorand "crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -127,6 +128,7 @@ type runRouter struct {
 }
 
 type RunPlan struct {
+	LaunchID            string
 	Command             []string
 	Env                 []string
 	Port                int
@@ -161,6 +163,10 @@ var (
 	wslTargetProbeInterval = 100 * time.Millisecond
 )
 
+func launchID(kind string, args ...string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s:%q", kind, args))))
+}
+
 func PrepareRun(cmd cli.Command, cwd string) (RunPlan, error) {
 	return prepareRunWithHost(cmd, cwd, "127.0.0.1")
 }
@@ -183,7 +189,7 @@ func prepareRunWithHost(cmd cli.Command, cwd, childHost string) (RunPlan, error)
 		return applyRunOptions(cmd, RunPlan{
 			Port: port, Host: host, Name: strings.TrimSuffix(host, ".localhost"),
 			CWD: cwd, ProjectRoot: cwd, ProjectName: project.NormalizeHostnameName(filepath.Base(cwd)),
-			Mode: "connect",
+			Mode: "connect", LaunchID: launchID("connect"),
 		})
 	}
 
@@ -196,6 +202,7 @@ func prepareRunWithHost(cmd cli.Command, cwd, childHost string) (RunPlan, error)
 		host := project.NormalizeHostnameName(filepath.Base(cwd)) + ".localhost"
 		return applyRunOptions(cmd, RunPlan{
 			Command:             command,
+			LaunchID:            launchID("raw", cmd.Raw...),
 			Env:                 env,
 			Port:                port,
 			Host:                host,
@@ -280,7 +287,7 @@ func prepareProjectRun(cmd cli.Command, cwd string, port int, childHost string) 
 	if err != nil {
 		return RunPlan{}, err
 	}
-	return applyRunOptions(cmd, RunPlan{Command: command, Env: env, Port: port, Host: host, Name: strings.TrimSuffix(host, ".localhost"), CWD: cwd, ProjectRoot: projectRoot, ProjectName: projectName, ManagedPort: managedPort, FixedPort: fixedPort})
+	return applyRunOptions(cmd, RunPlan{LaunchID: launchID("package", projectRoot, string(pm), cmd.Script, scriptCommand, cmd.PortFlag), Command: command, Env: env, Port: port, Host: host, Name: strings.TrimSuffix(host, ".localhost"), CWD: cwd, ProjectRoot: projectRoot, ProjectName: projectName, ManagedPort: managedPort, FixedPort: fixedPort})
 }
 
 func applyRunOptions(cmd cli.Command, plan RunPlan) (RunPlan, error) {
@@ -294,6 +301,9 @@ func applyRunOptions(cmd cli.Command, plan RunPlan) (RunPlan, error) {
 			return RunPlan{}, liveStaticOnlyError()
 		}
 		plan.Live = true
+	}
+	if plan.Static {
+		plan.LaunchID = launchID("static", strconv.FormatBool(plan.Live))
 	}
 	return plan, nil
 }
@@ -605,6 +615,7 @@ func prepareWorkspacePackageRun(cmd cli.Command, root string, pm project.Package
 	}
 	return RunPlan{
 		Command:     command,
+		LaunchID:    launchID("package", workspacePackage.Dir, string(pm), cmd.Script, workspacePackage.Script, cmd.PortFlag),
 		Env:         env,
 		Port:        port,
 		Host:        host,

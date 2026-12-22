@@ -47,7 +47,7 @@ func TestNativeRouterGroupActivationAndReuse(t *testing.T) {
 				t.Fatal("missing reused process identity")
 			}
 			existing := router.Route{
-				ID: "reused", Generation: 3, State: router.RouteStateActive, Host: reused.plan.Host,
+				ID: "reused", LaunchID: reused.plan.LaunchID, Generation: 3, State: router.RouteStateActive, Host: reused.plan.Host,
 				PreferredScheme: "http", Target: routeTarget(hosts[1], result.Port),
 				CWD: reused.plan.CWD, PID: result.PID(), ProcessIdentity: identity, OwnerEnv: runOwnerEnv(),
 			}

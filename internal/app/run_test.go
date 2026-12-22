@@ -1671,10 +1671,10 @@ func TestReusableExistingRouteRequiresExactScheme(t *testing.T) {
 
 func TestPlannedReusableRouteRejectsWrongFixedTarget(t *testing.T) {
 	dir := t.TempDir()
-	route := router.Route{ID: "existing", Generation: 1, Host: "app.localhost", PreferredScheme: "http", Target: "http://127.0.0.1:3002", CWD: dir}
+	route := router.Route{LaunchID: "same", ID: "existing", Generation: 1, Host: "app.localhost", PreferredScheme: "http", Target: "http://127.0.0.1:3002", CWD: dir}
 	admin := &recordingAdminClient{routes: []router.Route{route}}
-	plan := RunPlan{Host: route.Host, CWD: dir, Port: 3001, RouteTargetHost: "127.0.0.1", URLScheme: "http", FixedPort: true}
-	if got, reused, err := plannedReusableRoute(t.Context(), admin, plan); err != nil || reused {
+	plan := RunPlan{LaunchID: "same", Host: route.Host, CWD: dir, Port: 3001, RouteTargetHost: "127.0.0.1", URLScheme: "http", FixedPort: true}
+	if got, reused, err := plannedReusableRoute(t.Context(), admin, plan); err == nil || reused {
 		t.Fatalf("reuse = %#v/%v, err = %v; wrong fixed target must not be reused", got, reused, err)
 	}
 }
@@ -1835,6 +1835,7 @@ func TestRunWSLReusesReadyRouteBeforeStartingRunner(t *testing.T) {
 	admin := &recordingAdminClient{statuses: []router.RouteStatus{{
 		Route: router.Route{
 			ID:              "existing-route",
+			LaunchID:        launchID("package", dir, "npm", "dev", "vite", ""),
 			Generation:      1,
 			Host:            "ctrltube.localhost",
 			PreferredScheme: "http",
@@ -2607,7 +2608,7 @@ func TestRunMultiActivationFailureReleasesNewBatchAndKeepsReusedRoute(t *testing
 	defer func() { defaultAdminClientFunc = oldDefaultAdminClient; startRunnerFunc = oldStartRunner }()
 	dir := tempProject(t, map[string]string{"package.json": `{"scripts":{"dev:web":"vite","dev:api":"vite"}}`})
 	base := filepath.Base(dir)
-	reused := router.Route{ID: "web-existing", Generation: 1, Host: "web." + base + ".localhost", PreferredScheme: "http", Target: "http://127.0.0.1:49001", CWD: dir}
+	reused := router.Route{LaunchID: launchID("package", dir, "npm", "dev:web", "vite", ""), OwnerEnv: runOwnerEnv(), ID: "web-existing", Generation: 1, Host: "web." + base + ".localhost", PreferredScheme: "http", Target: "http://127.0.0.1:49001", CWD: dir}
 	admin := &multiRecordingAdminClient{routes: []router.Route{reused}, activateErr: errors.New("activation failed")}
 	defaultAdminClientFunc = func() (adminClient, error) { return admin, nil }
 	starts := 0
@@ -2799,7 +2800,8 @@ func TestRunWorkspaceReusesReadyUnmanagedRouteFromSameCWD(t *testing.T) {
 	})
 	workerDir := filepath.Join(root, "apps", "worker")
 	admin := &multiRecordingAdminClient{routes: []router.Route{{
-		ID:              "worker-existing",
+		ID:       "worker-existing",
+		OwnerEnv: runOwnerEnv(), LaunchID: launchID("package", workerDir, "pnpm", "dev", "wrangler dev --local --port 8787", ""),
 		Generation:      1,
 		Host:            "worker.ctrltube.localhost",
 		PreferredScheme: "http",
@@ -2858,7 +2860,8 @@ func TestRunWorkspaceReusesReadyManagedRouteFromSameCWD(t *testing.T) {
 	})
 	webDir := filepath.Join(root, "apps", "web")
 	admin := &multiRecordingAdminClient{routes: []router.Route{{
-		ID:              "web-existing",
+		ID:       "web-existing",
+		OwnerEnv: runOwnerEnv(), LaunchID: launchID("package", webDir, "pnpm", "dev", "vite", ""),
 		Generation:      1,
 		Host:            "web.ctrltube.localhost",
 		PreferredScheme: "http",
@@ -2906,7 +2909,8 @@ func TestRunWorkspaceReusesUnknownManagedRouteFromSameCWD(t *testing.T) {
 	})
 	webDir := filepath.Join(root, "apps", "web")
 	route := router.Route{
-		ID:              "web-unknown",
+		ID:       "web-unknown",
+		OwnerEnv: runOwnerEnv(), LaunchID: launchID("package", webDir, "pnpm", "dev", "vite", ""),
 		Generation:      1,
 		Host:            "web.ctrltube.localhost",
 		PreferredScheme: "http",
