@@ -1,6 +1,7 @@
 package certtrust
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha1"
 	"crypto/sha256"
@@ -36,7 +37,7 @@ var errNoLinuxTrustStore = errors.New("no supported system trust store found; go
 // LinuxHost inspects the machine for trust stores; tests replace it to simulate a distribution.
 var LinuxHost = struct {
 	DirExists     func(string) bool
-	FileExists    func(string) bool
+	FileExists    func(string) (bool, error)
 	ReadFile      func(string) ([]byte, error)
 	CommandExists func(string) bool
 }{
@@ -44,9 +45,18 @@ var LinuxHost = struct {
 		info, err := os.Stat(path)
 		return err == nil && info.IsDir()
 	},
-	FileExists: func(path string) bool {
-		info, err := os.Stat(path)
-		return err == nil && info.Mode().IsRegular()
+	FileExists: func(path string) (bool, error) {
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if !info.Mode().IsRegular() {
+			return false, fmt.Errorf("%s is not a regular file", path)
+		}
+		return true, nil
 	},
 	ReadFile: os.ReadFile,
 	CommandExists: func(name string) bool {
@@ -76,11 +86,25 @@ func detectLinuxTrustStore() (linuxTrustStore, error) {
 // store, or "" when none is installed.
 func InstalledLinuxCAPath() string {
 	for _, path := range linuxCAPaths() {
-		if LinuxHost.FileExists(path) {
+		if exists, _ := LinuxHost.FileExists(path); exists {
 			return path
 		}
 	}
 	return ""
+}
+
+// CheckLinuxCAAbsent checks for an anchor when there is no ownership evidence.
+func CheckLinuxCAAbsent() error {
+	for _, path := range linuxCAPaths() {
+		exists, err := LinuxHost.FileExists(path)
+		if err != nil {
+			return fmt.Errorf("could not inspect Linux CA anchor %s: %w", path, err)
+		}
+		if exists {
+			return fmt.Errorf("no ownership evidence for the Linux CA anchor %s; verify its origin before removing it manually", path)
+		}
+	}
+	return nil
 }
 
 func linuxCAPaths() []string {
@@ -94,21 +118,27 @@ func linuxCAPaths() []string {
 	return paths
 }
 
-func verifyLinuxCA(path, fingerprint string) error {
+func verifyLinuxCA(path string, fingerprints []string) error {
 	data, err := LinuxHost.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("could not verify %s, so it was left in place: %w", path, err)
 	}
-	block, _ := pem.Decode(data)
+	block, rest := pem.Decode(data)
 	if block == nil || block.Type != "CERTIFICATE" {
 		return fmt.Errorf("%s is not a PEM certificate, so it was left in place; remove it manually if gohere installed it", path)
 	}
+	if len(bytes.TrimSpace(rest)) > 0 {
+		return fmt.Errorf("%s contains unexpected data after the certificate, so it was left in place", path)
+	}
 	sha256Sum := sha256.Sum256(block.Bytes)
 	sha1Sum := sha1.Sum(block.Bytes)
-	if !strings.EqualFold(fingerprint, hex.EncodeToString(sha256Sum[:])) && !strings.EqualFold(fingerprint, hex.EncodeToString(sha1Sum[:])) {
-		return fmt.Errorf("%s is not the certificate authority this gohere installation trusted, so it was left in place; remove it manually if it is no longer needed", path)
+	sha256Hex, sha1Hex := hex.EncodeToString(sha256Sum[:]), hex.EncodeToString(sha1Sum[:])
+	for _, fingerprint := range fingerprints {
+		if strings.EqualFold(fingerprint, sha256Hex) || strings.EqualFold(fingerprint, sha1Hex) {
+			return nil
+		}
 	}
-	return nil
+	return fmt.Errorf("%s is not the certificate authority this gohere installation trusted, so it was left in place; remove it manually if it is no longer needed", path)
 }
 
 func refreshLinuxTrust(ctx context.Context, runner CommandRunner, store linuxTrustStore) error {
@@ -151,16 +181,14 @@ func untrustLinuxCA(ctx context.Context, runner CommandRunner, fingerprints []st
 	}
 	var installed []string
 	for _, path := range linuxCAPaths() {
-		if !LinuxHost.FileExists(path) {
+		exists, err := LinuxHost.FileExists(path)
+		if err != nil {
+			return fmt.Errorf("could not inspect Linux CA anchor %s: %w", path, err)
+		}
+		if !exists {
 			continue
 		}
-		var err error
-		for _, fingerprint := range fingerprints {
-			if err = verifyLinuxCA(path, fingerprint); err == nil {
-				break
-			}
-		}
-		if err != nil {
+		if err := verifyLinuxCA(path, fingerprints); err != nil {
 			return err
 		}
 		installed = append(installed, path)

@@ -69,7 +69,7 @@ func TestMain(m *testing.M) {
 	installedServiceOutdatedFunc = func() bool { return false }
 	adminHealth = func(context.Context) error { return errors.New("router health is unreachable in tests") }
 	certtrust.LinuxHost.DirExists = func(string) bool { return false }
-	certtrust.LinuxHost.FileExists = func(string) bool { return false }
+	certtrust.LinuxHost.FileExists = func(string) (bool, error) { return false, nil }
 	certtrust.LinuxHost.CommandExists = func(name string) bool { return name == "update-ca-certificates" }
 	os.Exit(m.Run())
 }

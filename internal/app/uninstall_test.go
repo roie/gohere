@@ -235,7 +235,9 @@ func TestUninstallKeepsInstallWhenCARemovalFails(t *testing.T) {
 			installed := tt.installedCA(string(ours))
 			oldHost := certtrust.LinuxHost
 			defer func() { certtrust.LinuxHost = oldHost }()
-			certtrust.LinuxHost.FileExists = func(path string) bool { return path == "/usr/local/share/ca-certificates/gohere-local-ca.crt" }
+			certtrust.LinuxHost.FileExists = func(path string) (bool, error) {
+				return path == "/usr/local/share/ca-certificates/gohere-local-ca.crt", nil
+			}
 			certtrust.LinuxHost.ReadFile = func(string) ([]byte, error) { return []byte(installed), nil }
 			trustRunner := &failingCommandRunner{fail: tt.failCommand, err: errors.New("refresh failed")}
 			removeState := true

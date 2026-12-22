@@ -46,7 +46,7 @@ func TestLinuxUninstallRemovesOldAnchorLeftByInterruptedRotation(t *testing.T) {
 	const anchor = "/usr/local/share/ca-certificates/gohere-local-ca.crt"
 	oldHost := certtrust.LinuxHost
 	defer func() { certtrust.LinuxHost = oldHost }()
-	certtrust.LinuxHost.FileExists = func(path string) bool { return path == anchor }
+	certtrust.LinuxHost.FileExists = func(path string) (bool, error) { return path == anchor, nil }
 	certtrust.LinuxHost.ReadFile = func(string) ([]byte, error) { return oldAnchor, nil }
 	trustRunner := &failingCommandRunner{}
 	removeState := false
@@ -140,7 +140,7 @@ func TestLinuxUninstallKeepsEverythingWhenTrustRefreshIsUnavailable(t *testing.T
 	writeFile(t, filepath.Join(stateDir, "bin", "gohere"), "binary")
 	oldHost := certtrust.LinuxHost
 	defer func() { certtrust.LinuxHost = oldHost }()
-	certtrust.LinuxHost.FileExists = func(string) bool { return false }
+	certtrust.LinuxHost.FileExists = func(string) (bool, error) { return false, nil }
 	certtrust.LinuxHost.DirExists = func(string) bool { return false }
 	certtrust.LinuxHost.CommandExists = func(string) bool { return false }
 	removeState := true

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -23,35 +24,21 @@ func TestUninstallWSLIntegrationRemovesOnlyLocalEdgeWhenCompanionUnavailable(t *
 	if err := os.MkdirAll(integrationDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	metadata := wslIntegrationMetadata{
-		ProtocolVersion: companion.ProtocolVersion,
-		OwnerInstance:   "owner-1",
-		CAFingerprint:   fingerprint,
-	}
-	data, err := json.Marshal(metadata)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(integrationDir, "metadata.json"), data, 0600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, filepath.Join(integrationDir, "metadata.json"), wslUninstallMetadata(t, fingerprint))
 	trustedPath := filepath.Join(t.TempDir(), "gohere-local-ca.crt")
-	if err := os.WriteFile(trustedPath, []byte(certificate), 0644); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, trustedPath, certificate)
+	fakeWSLUninstallAnchor(t, trustedPath)
 
 	oldFactory := newWindowsCompanionControlFunc
 	oldDetectWSL2 := detectWSL2Func
 	oldStopEdge := wslStopEdgeFunc
 	oldRunner := wslUntrustCARunner
-	oldTrustedPath := wslTrustedCAPathFunc
 	oldPromptInput := promptInput
 	defer func() {
 		newWindowsCompanionControlFunc = oldFactory
 		detectWSL2Func = oldDetectWSL2
 		wslStopEdgeFunc = oldStopEdge
 		wslUntrustCARunner = oldRunner
-		wslTrustedCAPathFunc = oldTrustedPath
 		promptInput = oldPromptInput
 	}()
 	detectWSL2Func = func() bool { return true }
@@ -65,11 +52,6 @@ func TestUninstallWSLIntegrationRemovesOnlyLocalEdgeWhenCompanionUnavailable(t *
 	}
 	runner := &wslSetupRecordingRunner{}
 	wslUntrustCARunner = runner
-	wslTrustedCAPathFunc = func() string { return trustedPath }
-	oldFileExists, oldReadFile := certtrust.LinuxHost.FileExists, certtrust.LinuxHost.ReadFile
-	certtrust.LinuxHost.FileExists = func(path string) bool { return path == "/usr/local/share/ca-certificates/gohere-local-ca.crt" }
-	certtrust.LinuxHost.ReadFile = func(string) ([]byte, error) { return []byte(certificate), nil }
-	defer func() { certtrust.LinuxHost.FileExists, certtrust.LinuxHost.ReadFile = oldFileExists, oldReadFile }()
 	promptInput = strings.NewReader("")
 	var output strings.Builder
 
@@ -180,6 +162,206 @@ func TestUninstallWSLIntegrationFinishesLocalCleanupWhenWindowsRoutesUnavailable
 	if !strings.Contains(output.String(), "Windows authority removal failed; WSL cleanup completed.") {
 		t.Fatalf("output = %q", output.String())
 	}
+}
+
+const wslTestCAAnchor = "/usr/local/share/ca-certificates/gohere-local-ca.crt"
+
+func TestUninstallWSLIntegrationRetriesTrustRefreshAfterAnchorRemoval(t *testing.T) {
+	certificate, fingerprint := testCA(t)
+	integrationDir := fakeWSLUninstall(t)
+	metadataPath := filepath.Join(integrationDir, "metadata.json")
+	metadata := wslUninstallMetadata(t, fingerprint)
+	writeFile(t, metadataPath, metadata)
+	writeFile(t, filepath.Join(integrationDir, "windows-ca.pem"), certificate)
+	anchorPath := filepath.Join(t.TempDir(), "anchor.crt")
+	writeFile(t, anchorPath, certificate)
+	fakeWSLUninstallAnchor(t, anchorPath)
+
+	refreshErr := errors.New("interrupted refresh")
+	var commands [][]string
+	wslUntrustCARunner = wslUninstallRunner(func(_ context.Context, command string, args ...string) error {
+		commands = append(commands, append([]string{command}, args...))
+		if slices.Equal(args, []string{"rm", "-f", wslTestCAAnchor}) {
+			return os.Remove(anchorPath)
+		}
+		if len(commands) == 2 {
+			return refreshErr
+		}
+		return nil
+	})
+	var output strings.Builder
+	if err := uninstallWSLIntegration(t.Context(), &output); !errors.Is(err, refreshErr) {
+		t.Fatalf("first uninstall = %v, want refresh error", err)
+	}
+	if got, err := os.ReadFile(metadataPath); err != nil || string(got) != metadata {
+		t.Fatalf("ownership metadata changed: %q, %v", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(integrationDir, "windows-ca.pem")); err != nil || string(got) != certificate {
+		t.Fatalf("ownership certificate changed: %q, %v", got, err)
+	}
+	if strings.Contains(output.String(), "certificate trust removed") {
+		t.Fatalf("reported success after failed refresh: %q", output.String())
+	}
+	if err := uninstallWSLIntegration(t.Context(), &output); err != nil {
+		t.Fatalf("retry = %v", err)
+	}
+	want := [][]string{{"sudo", "rm", "-f", wslTestCAAnchor}, {"sudo", "update-ca-certificates"}, {"sudo", "update-ca-certificates"}}
+	if !slices.EqualFunc(commands, want, slices.Equal) {
+		t.Fatalf("commands = %v, want %v", commands, want)
+	}
+	if _, err := os.Stat(integrationDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("integration dir remains: %v", err)
+	}
+}
+
+func TestUninstallWSLIntegrationChecksTrustOwnershipEvidence(t *testing.T) {
+	certificate, fingerprint := testCA(t)
+	newCA, _ := testCA(t)
+	unrelatedCA, _ := testCA(t)
+	metadata := wslUninstallMetadata(t, fingerprint)
+	blankFingerprint := wslUninstallMetadata(t, "")
+	remove := []string{"sudo", "rm", "-f", wslTestCAAnchor}
+	refresh := []string{"sudo", "update-ca-certificates"}
+	tests := []struct {
+		name, metadata, savedCA, anchor string
+		evidenceDir                     string
+		ownerInstance                   bool
+		want                            [][]string
+		wantErr                         string
+	}{
+		{name: "metadata only, anchor missing", metadata: metadata, want: [][]string{refresh}},
+		{name: "initial setup interrupted", savedCA: certificate, anchor: certificate, want: [][]string{remove, refresh}},
+		{name: "initial setup refresh interrupted, anchor missing", savedCA: certificate, want: [][]string{refresh}},
+		{name: "missing metadata fingerprint", metadata: blankFingerprint, savedCA: certificate, anchor: certificate, want: [][]string{remove, refresh}},
+		{name: "replacement installed before metadata", metadata: metadata, savedCA: newCA, anchor: newCA, want: [][]string{remove, refresh}},
+		{name: "replacement staged but not installed", metadata: metadata, savedCA: newCA, anchor: certificate, want: [][]string{remove, refresh}},
+		{name: "unknown anchor", anchor: unrelatedCA, wantErr: "ownership"},
+		{name: "unrelated anchor", metadata: metadata, savedCA: newCA, anchor: unrelatedCA, wantErr: "left in place"},
+		{name: "missing fingerprint and saved CA", metadata: blankFingerprint, wantErr: "ownership"},
+		{name: "owner instance without CA evidence", ownerInstance: true, wantErr: "ownership"},
+		{name: "malformed fingerprint", metadata: wslUninstallMetadata(t, "broken"), wantErr: "fingerprint"},
+		{name: "malformed metadata", metadata: "{", savedCA: certificate, anchor: certificate, wantErr: "metadata.json"},
+		{name: "unreadable metadata", evidenceDir: "metadata.json", savedCA: certificate, anchor: certificate, wantErr: "metadata.json"},
+		{name: "unreadable saved CA", evidenceDir: "windows-ca.pem", metadata: metadata, anchor: certificate, wantErr: "windows-ca.pem"},
+		{name: "invalid saved CA", metadata: metadata, savedCA: "not a certificate", anchor: certificate, wantErr: "windows-ca.pem"},
+		{name: "legacy or no installation"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			integrationDir := fakeWSLUninstall(t)
+			if tt.metadata != "" {
+				writeFile(t, filepath.Join(integrationDir, "metadata.json"), tt.metadata)
+			}
+			if tt.savedCA != "" {
+				writeFile(t, filepath.Join(integrationDir, "windows-ca.pem"), tt.savedCA)
+			}
+			if tt.evidenceDir != "" {
+				if err := os.MkdirAll(filepath.Join(integrationDir, tt.evidenceDir), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tt.ownerInstance {
+				writeFile(t, filepath.Join(integrationDir, "owner-instance"), "owner-1")
+			}
+			anchorPath := filepath.Join(t.TempDir(), "anchor.crt")
+			if tt.anchor != "" {
+				writeFile(t, anchorPath, tt.anchor)
+			}
+			fakeWSLUninstallAnchor(t, anchorPath)
+			runner := &wslSetupRecordingRunner{}
+			wslUntrustCARunner = runner
+			var output strings.Builder
+
+			err := uninstallWSLIntegration(t.Context(), &output)
+
+			if !slices.EqualFunc(runner.commands, tt.want, slices.Equal) {
+				t.Errorf("commands = %v, want %v", runner.commands, tt.want)
+			}
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tt.wantErr)
+				}
+				if _, err := os.Stat(integrationDir); err != nil {
+					t.Fatalf("integration evidence removed: %v", err)
+				}
+				if strings.Contains(output.String(), "certificate trust removed") {
+					t.Fatalf("reported success after failed cleanup: %q", output.String())
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(integrationDir); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("integration dir remains: %v", err)
+			}
+			if len(tt.want) == 0 && strings.Contains(output.String(), "certificate trust removed") {
+				t.Fatalf("reported removal without ownership evidence: %q", output.String())
+			}
+		})
+	}
+}
+
+func fakeWSLUninstall(t *testing.T) string {
+	t.Helper()
+	isolateHome(t)
+	oldFactory, oldDetectWSL2 := newWindowsCompanionControlFunc, detectWSL2Func
+	oldStopEdge, oldRunner := wslStopEdgeFunc, wslUntrustCARunner
+	t.Cleanup(func() {
+		newWindowsCompanionControlFunc, detectWSL2Func = oldFactory, oldDetectWSL2
+		wslStopEdgeFunc, wslUntrustCARunner = oldStopEdge, oldRunner
+	})
+	detectWSL2Func = func() bool { return true }
+	newWindowsCompanionControlFunc = func(context.Context) (windowsCompanionControl, error) {
+		return &testWindowsCompanionControl{installed: false}, nil
+	}
+	wslStopEdgeFunc = func(string) error { return nil }
+	integrationDir := filepath.Join(router.DefaultStateDir(), wslIntegrationDirname)
+	if err := os.MkdirAll(integrationDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	return integrationDir
+}
+
+func fakeWSLUninstallAnchor(t *testing.T, anchorPath string) {
+	t.Helper()
+	oldHost := certtrust.LinuxHost
+	t.Cleanup(func() { certtrust.LinuxHost = oldHost })
+	certtrust.LinuxHost.FileExists = func(path string) (bool, error) {
+		if path != wslTestCAAnchor {
+			return false, nil
+		}
+		_, err := os.Stat(anchorPath)
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return err == nil, err
+	}
+	certtrust.LinuxHost.ReadFile = func(path string) ([]byte, error) {
+		if path != wslTestCAAnchor {
+			return nil, os.ErrNotExist
+		}
+		return os.ReadFile(anchorPath)
+	}
+}
+
+func wslUninstallMetadata(t *testing.T, fingerprint string) string {
+	t.Helper()
+	data, err := json.Marshal(wslIntegrationMetadata{
+		ProtocolVersion: companion.ProtocolVersion,
+		OwnerInstance:   "owner-1",
+		CAFingerprint:   fingerprint,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+type wslUninstallRunner func(context.Context, string, ...string) error
+
+func (r wslUninstallRunner) Run(ctx context.Context, command string, args ...string) error {
+	return r(ctx, command, args...)
 }
 
 func isolateHome(t *testing.T) string {

@@ -35,7 +35,7 @@ func simulateLinuxHost(t *testing.T, spec linuxHostSpec) {
 	old := LinuxHost
 	t.Cleanup(func() { LinuxHost = old })
 	LinuxHost.DirExists = func(path string) bool { return slices.Contains(spec.dirs, path) }
-	LinuxHost.FileExists = func(path string) bool { _, ok := spec.files[path]; return ok }
+	LinuxHost.FileExists = func(path string) (bool, error) { _, ok := spec.files[path]; return ok, nil }
 	LinuxHost.ReadFile = func(path string) ([]byte, error) {
 		content, ok := spec.files[path]
 		if !ok {
@@ -179,6 +179,7 @@ func TestUntrustCALinuxPreservesUnverifiedCA(t *testing.T) {
 	}{
 		{"mismatched", map[string]string{fedoraCAPath: other}, "is not the certificate authority this gohere installation trusted"},
 		{"not a certificate", map[string]string{fedoraCAPath: "garbage"}, "is not a PEM certificate"},
+		{"mixed certificates", map[string]string{fedoraCAPath: ours + other}, "unexpected data"},
 		{"mismatch in a second store", map[string]string{debianCAPath: ours, fedoraCAPath: other}, fedoraCAPath},
 	}
 	for _, tt := range tests {
@@ -189,6 +190,28 @@ func TestUntrustCALinuxPreservesUnverifiedCA(t *testing.T) {
 			err := UntrustCA(t.Context(), "linux", runner, oursSHA256)
 			if err == nil || !strings.Contains(err.Error(), tt.want) || !strings.Contains(err.Error(), "left in place") {
 				t.Fatalf("err = %v", err)
+			}
+			runner.want(t)
+		})
+	}
+}
+
+func TestUntrustCALinuxFailsClosedOnAnchorInspectionErrors(t *testing.T) {
+	ca, fingerprint, _ := testCertificate(t)
+	for _, operation := range []string{"stat", "read"} {
+		t.Run(operation, func(t *testing.T) {
+			simulateLinuxHost(t, linuxHostSpec{dirs: debianHost.dirs, commands: debianHost.commands, files: map[string]string{debianCAPath: ca}})
+			if operation == "stat" {
+				LinuxHost.FileExists = func(string) (bool, error) { return false, os.ErrPermission }
+				if err := CheckLinuxCAAbsent(); !errors.Is(err, os.ErrPermission) {
+					t.Fatalf("absence check = %v, want permission error", err)
+				}
+			} else {
+				LinuxHost.ReadFile = func(string) ([]byte, error) { return nil, os.ErrPermission }
+			}
+			runner := &recordingRunner{}
+			if err := UntrustCA(t.Context(), "linux", runner, fingerprint); !errors.Is(err, os.ErrPermission) {
+				t.Fatalf("untrust = %v, want permission error", err)
 			}
 			runner.want(t)
 		})

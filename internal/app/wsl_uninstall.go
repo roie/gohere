@@ -3,23 +3,24 @@ package app
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/roie/gohere/internal/certtrust"
 	"github.com/roie/gohere/internal/router"
-	"github.com/roie/gohere/internal/setup"
 	"github.com/roie/gohere/internal/wsledge"
 )
 
 var (
-	wslStopEdgeFunc                          = wsledge.Stop
-	wslUntrustCARunner   setup.CommandRunner = appCommandRunner{}
-	wslTrustedCAPathFunc                     = certtrust.InstalledLinuxCAPath
+	wslStopEdgeFunc                            = wsledge.Stop
+	wslUntrustCARunner certtrust.CommandRunner = appCommandRunner{}
 )
 
 func uninstallWSLIntegration(ctx context.Context, stdout io.Writer) error {
@@ -28,7 +29,6 @@ func uninstallWSLIntegration(ctx context.Context, stdout io.Writer) error {
 	}
 	stateDir := router.DefaultStateDir()
 	integrationDir := filepath.Join(stateDir, wslIntegrationDirname)
-	metadata, metadataErr := loadWSLIntegrationMetadata(stateDir)
 
 	removedWindows := false
 	attemptedWindowsRemoval := false
@@ -58,24 +58,18 @@ func uninstallWSLIntegration(ctx context.Context, stdout io.Writer) error {
 	if err := wslStopEdgeFunc(integrationDir); err != nil {
 		return err
 	}
-	if metadataErr == nil && metadata.CAFingerprint != "" {
-		if certificate, err := os.ReadFile(wslTrustedCAPathFunc()); err == nil {
-			fingerprint, fingerprintErr := certificateFingerprint(string(certificate))
-			if fingerprintErr != nil {
-				return fingerprintErr
-			}
-			if !strings.EqualFold(fingerprint, metadata.CAFingerprint) {
-				return errors.New("the installed WSL gohere CA does not match this integration; refusing to remove it")
-			}
-			if err := certtrust.UntrustCA(ctx, "linux", wslUntrustCARunner, metadata.CAFingerprint); err != nil {
-				return err
-			}
-		}
+	removedTrust, err := untrustWSLIntegrationCA(ctx, stateDir)
+	if err != nil {
+		return fmt.Errorf("could not remove WSL certificate trust; integration state was kept: %w", err)
 	}
 	if err := os.RemoveAll(integrationDir); err != nil {
 		return err
 	}
-	fmt.Fprintln(stdout, "gohere WSL edge and certificate trust removed.")
+	if removedTrust {
+		fmt.Fprintln(stdout, "gohere WSL edge and certificate trust removed.")
+	} else {
+		fmt.Fprintln(stdout, "gohere WSL edge removed; no local certificate trust was identified.")
+	}
 	if windowsRemovalErr != nil {
 		fmt.Fprintln(stdout, "Windows authority removal failed; WSL cleanup completed.")
 		return windowsRemovalErr
@@ -93,6 +87,52 @@ func uninstallWSLIntegration(ctx context.Context, stdout io.Writer) error {
 		fmt.Fprintf(stdout, "Windows authority could not be inspected: %v\n", companionErr)
 	}
 	return nil
+}
+
+func untrustWSLIntegrationCA(ctx context.Context, stateDir string) (bool, error) {
+	integrationDir := filepath.Join(stateDir, wslIntegrationDirname)
+	metadata, metadataErr := loadWSLIntegrationMetadata(stateDir)
+	if metadataErr != nil && !errors.Is(metadataErr, os.ErrNotExist) {
+		return false, fmt.Errorf("read WSL integration metadata.json: %w", metadataErr)
+	}
+	var fingerprints []string
+	if fingerprint := strings.ToLower(strings.TrimSpace(metadata.CAFingerprint)); fingerprint != "" {
+		decoded, err := hex.DecodeString(fingerprint)
+		if err != nil || len(decoded) != sha256.Size {
+			return false, errors.New("invalid CA fingerprint in WSL integration metadata.json")
+		}
+		fingerprints = append(fingerprints, fingerprint)
+	}
+
+	caPath := filepath.Join(integrationDir, "windows-ca.pem")
+	certificate, err := os.ReadFile(caPath)
+	switch {
+	case err == nil:
+		fingerprint, err := certificateFingerprint(string(certificate))
+		if err != nil {
+			return false, fmt.Errorf("read WSL CA %s: %w", caPath, err)
+		}
+		if !slices.Contains(fingerprints, fingerprint) {
+			fingerprints = append(fingerprints, fingerprint)
+		}
+	case !errors.Is(err, os.ErrNotExist):
+		return false, err
+	}
+	if len(fingerprints) > 0 {
+		if err := certtrust.UntrustCA(ctx, "linux", wslUntrustCARunner, fingerprints...); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+
+	_, ownerErr := os.Lstat(filepath.Join(integrationDir, "owner-instance"))
+	if ownerErr != nil && !errors.Is(ownerErr, os.ErrNotExist) {
+		return false, ownerErr
+	}
+	if metadataErr == nil || ownerErr == nil {
+		return false, errors.New("missing CA ownership evidence; restore the integration's windows-ca.pem or original CA fingerprint and retry")
+	}
+	return false, certtrust.CheckLinuxCAAbsent()
 }
 
 func confirmPrompt(output io.Writer, prompt string) bool {
