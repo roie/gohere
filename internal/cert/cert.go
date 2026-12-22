@@ -275,13 +275,23 @@ func certificateDER(data []byte) ([]byte, error) {
 }
 
 func (s Store) CurrentCertDER() ([]byte, error) {
-	data, err := os.ReadFile(s.CACertPath())
+	certPath, keyPath, fingerprintPath := s.caPaths()
+	data, err := os.ReadFile(certPath)
+	if errors.Is(err, os.ErrNotExist) {
+		for _, path := range []string{keyPath, fingerprintPath} {
+			if _, statErr := os.Stat(path); statErr == nil {
+				return nil, fmt.Errorf("%w: %s is missing", ErrUnidentifiableCA, certPath)
+			} else if !errors.Is(statErr, os.ErrNotExist) {
+				return nil, statErr
+			}
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
 	der, err := certificateDER(data)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %s: %v", ErrUnidentifiableCA, s.CACertPath(), err)
+		return nil, fmt.Errorf("%w: %s: %v", ErrUnidentifiableCA, certPath, err)
 	}
 	return der, nil
 }

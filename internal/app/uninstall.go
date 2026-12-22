@@ -208,11 +208,20 @@ func untrustHTTPSCA(ctx context.Context, stateDir string, untrustCA func(context
 	store := localcert.Store{StateDir: stateDir}
 	var certs [][]byte
 	current, err := store.CurrentCertDER()
+	if errors.Is(err, os.ErrNotExist) {
+		cfg, loadErr := appconfig.Load(stateDir)
+		if loadErr != nil {
+			return loadErr
+		}
+		if cfg.HTTPS {
+			err = fmt.Errorf("%w: %s is missing", localcert.ErrUnidentifiableCA, store.CACertPath())
+		}
+	}
 	switch {
 	case err == nil:
 		certs = append(certs, current)
 	case errors.Is(err, localcert.ErrUnidentifiableCA):
-		return fmt.Errorf("%w\nRemove the gohere CA you confirm is trusted from system trust, then delete %s and run gohere uninstall again", err, store.CACertPath())
+		return fmt.Errorf("%w\nRestore the original gohere CA certificate in PEM format from a backup or the system trust store. Then run gohere uninstall again", err)
 	case !errors.Is(err, os.ErrNotExist):
 		return err
 	}

@@ -165,6 +165,43 @@ func TestLinuxUninstallKeepsEverythingWhenTrustRefreshIsUnavailable(t *testing.T
 	}
 }
 
+func TestSetupRestartsHTTPOnlyService(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		hasCA, https bool
+		want         []string
+	}{
+		{"without CA", false, false, []string{"stop", "setup"}},
+		{"with valid CA", true, false, []string{"stop", "setup"}},
+		{"HTTPS already enabled", true, true, []string{"setup"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
+			stateDir := filepath.Join(home, ".gohere")
+			if tc.hasCA {
+				if _, err := (localcert.Store{StateDir: stateDir}).EnsureCA(); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				writeFile(t, filepath.Join(stateDir, "token"), "installed")
+			}
+			if err := appconfig.Save(stateDir, appconfig.Config{HTTPS: tc.https}); err != nil {
+				t.Fatal(err)
+			}
+			var calls []string
+			stubServiceUpdate(t, false, &calls)
+			if err := Setup(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(calls, tc.want) {
+				t.Fatalf("setup calls = %v, want %v", calls, tc.want)
+			}
+		})
+	}
+}
+
 func TestMissingCAStorageWithHTTPSEnabledNeedsRepair(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

@@ -1900,16 +1900,20 @@ func waitForSetupRouter(ctx context.Context, health func(context.Context) error)
 
 func requiresHTTPSSetup(cmd cli.Command) bool {
 	stateDir := router.DefaultStateDir()
-	return cmd.URLScheme == AutoURLScheme && !cmd.HTTP && (!httpsConfigEnabled(stateDir) || httpsRepairNeeded(stateDir))
+	return cmd.URLScheme == AutoURLScheme && !cmd.HTTP && (!httpsConfigEnabled(stateDir) || caRepairNeeded(stateDir))
 }
 
 func httpsRepairNeeded(stateDir string) bool {
 	if detectWSLFunc() {
 		return false
 	}
-	if _, err := os.Stat(filepath.Join(stateDir, "ca")); errors.Is(err, os.ErrNotExist) && !httpsConfigEnabled(stateDir) {
-		return false
+	if !httpsConfigEnabled(stateDir) {
+		return exists(filepath.Join(stateDir, "token")) || exists(filepath.Join(stateDir, "ca"))
 	}
+	return caRepairNeeded(stateDir)
+}
+
+func caRepairNeeded(stateDir string) bool {
 	needed, err := localcert.Store{StateDir: stateDir}.RepairNeeded()
 	return err != nil || needed
 }

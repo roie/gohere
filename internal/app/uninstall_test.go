@@ -284,6 +284,50 @@ func (r *failingCommandRunner) Run(_ context.Context, command string, args ...st
 	return nil
 }
 
+func TestUninstallKeepsInstallWhenTrustedCertificateIsMissing(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		https   bool
+		partial bool
+	}{
+		{"missing CA directory", true, false},
+		{"interrupted repair", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stateDir := t.TempDir()
+			binary := filepath.Join(stateDir, "bin", "gohere")
+			writeFile(t, binary, "binary")
+			if err := appconfig.Save(stateDir, appconfig.Config{HTTPS: tc.https}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.partial {
+				interruptedRotation(t, stateDir)
+				if err := os.Remove((localcert.Store{StateDir: stateDir}).CACertPath()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := UninstallWithConfig(t.Context(), io.Discard, UninstallConfig{
+				StateDir:            stateDir,
+				ConfigDir:           t.TempDir(),
+				RemoveState:         new(true),
+				CommandRunner:       &uninstallRecordingRunner{},
+				RemoveUserPath:      func(context.Context, string) error { return nil },
+				RemoveFirewallRules: func(context.Context, string) error { return nil },
+				UntrustCA: func(context.Context, []string) error {
+					t.Fatal("cannot verify the current CA")
+					return nil
+				},
+			})
+			if !errors.Is(err, localcert.ErrUnidentifiableCA) || !strings.Contains(err.Error(), "ca.pem") {
+				t.Fatalf("uninstall error = %v, want missing certificate guidance", err)
+			}
+			if !exists(binary) || httpsConfigEnabled(stateDir) != tc.https {
+				t.Fatal("uninstall changed the installation before verifying trust removal")
+			}
+		})
+	}
+}
+
 func TestUninstallDoesNotUntrustWithoutCertificateAuthority(t *testing.T) {
 	stateDir := t.TempDir()
 	configDir := t.TempDir()
