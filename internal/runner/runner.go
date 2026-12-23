@@ -1,7 +1,7 @@
 package runner
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -371,18 +371,6 @@ func Launch(ctx context.Context, cfg Config) (*Result, error) {
 	}
 	configureProcessTree(cmd)
 	cmd.Cancel = sync.OnceValue(func() error { return terminateProcessTree(cmd) })
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		stdout.Close()
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
 	detected := make(chan int, 1)
 	done := make(chan struct{})
 	result := &Result{ctx: ctx, cmd: cmd, done: done, detected: detected, config: cfg}
@@ -399,16 +387,24 @@ func Launch(ctx context.Context, cfg Config) (*Result, error) {
 		default:
 		}
 	}
-	var scanWG sync.WaitGroup
-	scanWG.Go(func() { streamAndScan(stdout, cfg.Stdout, reportPort) })
-	scanWG.Go(func() { streamAndScan(stderr, cfg.Stderr, reportPort) })
+	stdout := &outputScanner{target: cfg.Stdout, report: reportPort}
+	stderr := &outputScanner{target: cfg.Stderr, report: reportPort}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	cmd.WaitDelay = 2 * time.Second
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
 	go func() {
 		err := cmd.Wait()
+		stdout.finishLine()
+		stderr.finishLine()
+		if errors.Is(err, exec.ErrWaitDelay) {
+			err = nil
+		}
 		if exited, ok := errors.AsType[*exec.ExitError](err); ok {
 			err = &ProcessExitError{exited}
 		}
 		result.waitErr = err
-		scanWG.Wait()
 		close(done)
 	}()
 	return result, nil
@@ -590,35 +586,40 @@ func waitForChosenPort(result *Result, detected <-chan int, done <-chan struct{}
 	}
 }
 
-func streamAndScan(r io.Reader, w io.Writer, reportPort func(int)) {
-	reader := bufio.NewReaderSize(r, 64*1024)
-	var line []byte
-	oversized := false
-	for {
-		chunk, err := reader.ReadSlice('\n')
-		_, _ = w.Write(chunk)
-		if !oversized {
-			if len(line)+len(chunk) <= 1024*1024 {
-				line = append(line, chunk...)
-			} else {
-				line = line[:0]
-				oversized = true
-			}
+type outputScanner struct {
+	target    io.Writer
+	report    func(int)
+	line      []byte
+	oversized bool
+}
+
+func (s *outputScanner) Write(p []byte) (int, error) {
+	n := len(p)
+	_, _ = s.target.Write(p)
+	for len(p) > 0 {
+		chunk, rest, complete := bytes.Cut(p, []byte{'\n'})
+		if len(s.line)+len(chunk) > 1024*1024 {
+			s.oversized = true
 		}
-		if errors.Is(err, bufio.ErrBufferFull) {
-			continue
+		if !s.oversized {
+			s.line = append(s.line, chunk...)
 		}
-		if !oversized {
-			if port, ok := DetectPortFromOutput(string(line)); ok {
-				reportPort(port)
-			}
+		if complete {
+			s.finishLine()
 		}
-		line = line[:0]
-		oversized = false
-		if err != nil {
-			return
+		p = rest
+	}
+	return n, nil
+}
+
+func (s *outputScanner) finishLine() {
+	if !s.oversized && len(s.line) > 0 {
+		if port, ok := DetectPortFromOutput(string(s.line)); ok {
+			s.report(port)
 		}
 	}
+	s.line = s.line[:0]
+	s.oversized = false
 }
 
 func PortReachable(host string, port int) bool {
