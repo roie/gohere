@@ -688,6 +688,7 @@ type multiRunItem struct {
 	plan   RunPlan
 	result *runner.Result
 	reused bool
+	marker string
 }
 
 func runMulti(ctx context.Context, cmd cli.Command, cwd string, stdout, stderr io.Writer) error {
@@ -903,57 +904,39 @@ func formatMultiRunError(cmd cli.Command, err error) error {
 	return formatRunError(cmd, err)
 }
 
-func waitForMulti(ctx context.Context, items []multiRunItem) error {
-	if len(items) == 0 {
-		return nil
-	}
+func waitForMulti(ctx context.Context, items []multiRunItem, launches []groupRunner) error {
 	type waitResult struct {
-		cmd cli.Command
-		err error
+		index int
+		err   error
 	}
+	done := make(chan waitResult, len(items))
 	running := 0
-	for _, item := range items {
-		if item.result != nil {
-			running++
-		}
-	}
-	if running == 0 {
-		return nil
-	}
-	done := make(chan waitResult, running)
-	for _, item := range items {
+	for i, item := range items {
 		if item.result == nil {
 			continue
 		}
-		cmd := item.cmd
-		result := item.result
-		go func() {
-			done <- waitResult{cmd: cmd, err: result.Wait()}
-		}()
+		running++
+		go func() { done <- waitResult{index: i, err: item.result.Wait()} }()
 	}
-	select {
-	case result := <-done:
-		if result.err != nil {
-			return formatMultiRunError(result.cmd, errors.Join(runner.ErrProcessFailed, result.err))
-		}
-		return nil
-	case <-ctx.Done():
-		for _, item := range items {
-			if item.result != nil {
-				item.result.Stop()
+	for range running {
+		select {
+		case result := <-done:
+			item := items[result.index]
+			if item.marker != "" {
+				if _, err := os.Stat(item.marker); errors.Is(err, os.ErrNotExist) {
+					launches[result.index] = nil
+					continue
+				}
 			}
-		}
-		timer := time.NewTimer(3 * time.Second)
-		defer timer.Stop()
-		for range running {
-			select {
-			case <-done:
-			case <-timer.C:
-				return nil
+			if result.err != nil {
+				return formatMultiRunError(item.cmd, errors.Join(runner.ErrProcessFailed, result.err))
 			}
+			return nil
+		case <-ctx.Done():
+			return nil
 		}
-		return nil
 	}
+	return nil
 }
 
 func registerRoute(ctx context.Context, stopRun context.CancelCauseFunc, adminClient adminClient, cmd cli.Command, plan RunPlan, port, pid int, stdout, stderr io.Writer) (func(), error) {
@@ -2748,6 +2731,7 @@ func stopAdminRoutes(ctx context.Context, client adminClient, routes []router.Ro
 			continue
 		}
 		if action == stopActionTerminate {
+			lifecycle.NotifyStop(route)
 			lifecycle.StopPID(route.PID)
 			result.Stopped = true
 		}
@@ -2771,7 +2755,7 @@ func deleteAdminRouteIdentity(ctx context.Context, client adminClient, route rou
 				}
 				return err
 			}
-			lifecycle.NotifyStaticStop(route)
+			lifecycle.NotifyStop(route)
 			return nil
 		}
 	}
@@ -2817,6 +2801,7 @@ func stopStoreRoutes(store router.Store, selected []router.Route) (lifecycle.Sto
 			continue
 		}
 		if action == stopActionTerminate {
+			lifecycle.NotifyStop(route)
 			lifecycle.StopPID(route.PID)
 			result.Stopped = true
 		}
@@ -2846,7 +2831,7 @@ func stopStoreRoutes(store router.Store, selected []router.Route) (lifecycle.Sto
 		}
 		for _, route := range routes {
 			if removeRefs[route.Ref()] {
-				lifecycle.NotifyStaticStop(route)
+				lifecycle.NotifyStop(route)
 			}
 		}
 	}
@@ -2921,6 +2906,7 @@ func stopAdminCWDs(ctx context.Context, client adminClient, cwds []string) (life
 			continue
 		}
 		if lifecycle.RouteProcessVerified(route) {
+			lifecycle.NotifyStop(route)
 			lifecycle.StopPID(route.PID)
 			if err := deleteAdminRouteIdentity(ctx, client, route); err != nil {
 				return result, err

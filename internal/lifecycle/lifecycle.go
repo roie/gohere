@@ -246,13 +246,13 @@ func PruneWithRouterReady(store router.Store, routerReady bool) (int, error) {
 	return removed, nil
 }
 
-func StaticRunPath(ref router.RouteRef) string {
-	return filepath.Join(router.DefaultStateDir(), fmt.Sprintf("static-%x-%d", ref.ID, ref.Generation))
+func RunPath(ref router.RouteRef) string {
+	return filepath.Join(router.DefaultStateDir(), fmt.Sprintf("run-%x-%d", ref.ID, ref.Generation))
 }
 
-func NotifyStaticStop(route router.Route) {
-	if route.Mode == "static" && route.ID != "" && route.Generation != 0 {
-		_ = os.Remove(StaticRunPath(route.Ref()))
+func NotifyStop(route router.Route) {
+	if route.ID != "" && route.Generation != 0 {
+		_ = os.Remove(RunPath(route.Ref()))
 	}
 }
 
@@ -283,6 +283,7 @@ func StopCWDs(store router.Store, cwds []string) (StopResult, error) {
 				continue
 			}
 			if RouteProcessVerified(route) {
+				NotifyStop(route)
 				stopPID(route.PID)
 				result.Hosts = append(result.Hosts, route.Host)
 				result.Stopped = true
@@ -314,7 +315,7 @@ func StopCWDs(store router.Store, cwds []string) (StopResult, error) {
 		}
 		for _, route := range routes {
 			if removeRefs[route.Ref()] {
-				NotifyStaticStop(route)
+				NotifyStop(route)
 			}
 		}
 	}

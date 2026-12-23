@@ -73,7 +73,11 @@ func plannedServerReachable(port int) bool {
 }
 
 func TestPlannedLaunchStop(t *testing.T) {
+	useTestHome(t)
 	useRealGroupRunners(t)
+	previous := routeLeaseInterval
+	routeLeaseInterval = 100 * time.Millisecond
+	defer func() { routeLeaseInterval = previous }()
 	for _, grouped := range []bool{false, true} {
 		for _, mode := range []string{"direct", "wrapper"} {
 			label := fmt.Sprintf("group=%t/%s", grouped, mode)
@@ -178,6 +182,32 @@ func TestPlannedLaunchStop(t *testing.T) {
 				command := cli.Command{Kind: cli.CommandStop}
 				cwd := items[0].plan.CWD
 				if grouped {
+					command.StopTarget = routes[0].Host
+					if err := StopWithCommand(t.Context(), command, cwd, &output); err != nil {
+						t.Fatal(err)
+					}
+					stoppedAt := time.Now()
+					for {
+						remaining, err := client.Routes(t.Context())
+						if err != nil {
+							t.Fatal(err)
+						}
+						if len(remaining) != 1 || remaining[0].Ref() != routes[1].Ref() || !plannedServerReachable(items[1].plan.Port) {
+							t.Fatalf("targeted stop lost sibling: %v, output=%s", remaining, output.String())
+						}
+						if !plannedServerReachable(items[0].plan.Port) && remaining[0].LeaseExpiresAt.After(stoppedAt.Add(router.DefaultRouteLeaseTTL+300*time.Millisecond)) {
+							break
+						}
+						select {
+						case err := <-done:
+							done <- err
+							t.Fatalf("targeted stop ended group: %v", err)
+						case <-time.After(25 * time.Millisecond):
+						}
+						if time.Since(stoppedAt) > 5*time.Second {
+							t.Fatal("target did not stop or sibling stopped renewing")
+						}
+					}
 					command.StopTarget = "plannedworkspace"
 					cwd = root
 				}

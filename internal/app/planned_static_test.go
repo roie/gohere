@@ -28,7 +28,7 @@ func TestStoreStopSignalsOnlyRemovedStaticRoute(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, r := range []router.Route{route, replacement} {
-				if err := os.MkdirAll(lifecycle.StaticRunPath(r.Ref()), 0700); err != nil {
+				if err := os.MkdirAll(lifecycle.RunPath(r.Ref()), 0700); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -41,7 +41,7 @@ func TestStoreStopSignalsOnlyRemovedStaticRoute(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if exists(lifecycle.StaticRunPath(route.Ref())) || !exists(lifecycle.StaticRunPath(replacement.Ref())) {
+			if exists(lifecycle.RunPath(route.Ref())) || !exists(lifecycle.RunPath(replacement.Ref())) {
 				t.Fatal("stop must notify only the removed generation")
 			}
 		})

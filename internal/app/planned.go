@@ -119,7 +119,7 @@ func runPlannedSingle(ctx context.Context, cmd cli.Command, plan RunPlan, client
 		if err := verifyPlannedTarget(ctx, client, route.Target, plan.OwnerEnv == "wsl"); err != nil {
 			return err
 		}
-		marker := lifecycle.StaticRunPath(route.Ref())
+		marker := lifecycle.RunPath(route.Ref())
 		if err := os.Mkdir(marker, 0700); err == nil {
 			defer os.Remove(marker)
 		} else {

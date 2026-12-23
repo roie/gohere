@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"sync"
 	"time"
 
 	"github.com/roie/gohere/internal/admin"
+	"github.com/roie/gohere/internal/lifecycle"
 	"github.com/roie/gohere/internal/router"
 	"github.com/roie/gohere/internal/runner"
 )
@@ -235,10 +237,23 @@ func runPlannedGroup(ctx context.Context, cmdVerbose bool, items []multiRunItem,
 		}
 	}
 	if len(pendingRefs) > 0 {
+		if newCount > 1 {
+			if err := os.MkdirAll(router.DefaultStateDir(), 0700); err != nil {
+				return err
+			}
+		}
 		processes := make([]router.RouteProcess, 0, len(pendingRefs))
 		for i, item := range items {
 			if item.reused {
 				continue
+			}
+			if newCount > 1 {
+				marker := lifecycle.RunPath(services[i].Ref)
+				if err := os.Mkdir(marker, 0700); err != nil {
+					return err
+				}
+				defer os.Remove(marker)
+				items[i].marker = marker
 			}
 			process, err := activationProcess(services[i].Ref, item.result.PID())
 			if err != nil {
@@ -275,7 +290,7 @@ func runPlannedGroup(ctx context.Context, cmdVerbose bool, items []multiRunItem,
 			startLiveOutput(outputs[i].stdout, outputs[i].stderr, cmdVerbose)
 		}
 	}
-	return routeLostCause(ctx, waitForMulti(ctx, items))
+	return routeLostCause(ctx, waitForMulti(ctx, items, launches))
 }
 
 func replayGroupStartupOutput(item multiRunItem, output groupOutput, stderr io.Writer) {
