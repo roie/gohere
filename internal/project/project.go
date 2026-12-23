@@ -1,6 +1,7 @@
 package project
 
 import (
+	"cmp"
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
@@ -120,6 +121,49 @@ func isHomeDir(dir string) bool {
 }
 
 func DetectPackageManager(projectDir string) (PackageManager, bool, error) {
+	pm, found, err := localPackageManager(projectDir)
+	if err != nil || !found || pm != "" {
+		return pm, found, err
+	}
+	dir, err := filepath.Abs(projectDir)
+	if err != nil {
+		return "", false, err
+	}
+	root, _, workspace, err := findWorkspaceRoot(dir)
+	if err != nil {
+		return "", false, err
+	}
+	if !workspace || root == dir {
+		return PackageManagerNPM, true, nil
+	}
+	patterns, _, err := workspacePatterns(root)
+	if err != nil {
+		return "", false, err
+	}
+	member := false
+	for _, pattern := range patterns {
+		pattern, excluded := strings.CutPrefix(strings.TrimSpace(pattern), "!")
+		if !workspacePackageMatchesPattern(root, strings.TrimSpace(pattern), dir, filepath.Join(dir, "package.json")) {
+			continue
+		}
+		if excluded {
+			return PackageManagerNPM, true, nil
+		}
+		member = true
+	}
+	if !member {
+		return PackageManagerNPM, true, nil
+	}
+	pm, err = WorkspacePackageManager(root, PackageManagerNPM)
+	return pm, true, err
+}
+
+func WorkspacePackageManager(dir string, fallback PackageManager) (PackageManager, error) {
+	pm, _, err := localPackageManager(dir)
+	return cmp.Or(pm, fallback), err
+}
+
+func localPackageManager(projectDir string) (PackageManager, bool, error) {
 	lockfiles := []struct {
 		name string
 		pm   PackageManager
@@ -147,10 +191,7 @@ func DetectPackageManager(projectDir string) (PackageManager, bool, error) {
 		return "", false, err
 	}
 
-	if pm := packageManagerFromField(pkg.PackageManager); pm != "" {
-		return pm, true, nil
-	}
-	return PackageManagerNPM, true, nil
+	return packageManagerFromField(pkg.PackageManager), true, nil
 }
 
 func packageManagerFromField(value string) PackageManager {
@@ -609,6 +650,11 @@ func parsePNPMWorkspacePackages(data string) []string {
 		if trimmed == "" {
 			continue
 		}
+		if inPackages && strings.HasPrefix(trimmed, "- ") {
+			value := strings.TrimSpace(strings.TrimPrefix(trimmed, "- "))
+			patterns = append(patterns, parseYAMLPatternValues(value)...)
+			continue
+		}
 		if !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\t") {
 			inPackages = false
 			key, value, ok := strings.Cut(trimmed, ":")
@@ -621,13 +667,7 @@ func parsePNPMWorkspacePackages(data string) []string {
 				patterns = append(patterns, parseYAMLPatternValues(value)...)
 				inPackages = false
 			}
-			continue
 		}
-		if !inPackages || !strings.HasPrefix(trimmed, "- ") {
-			continue
-		}
-		value := strings.TrimSpace(strings.TrimPrefix(trimmed, "- "))
-		patterns = append(patterns, parseYAMLPatternValues(value)...)
 	}
 	return patterns
 }

@@ -8,6 +8,35 @@ import (
 	"testing"
 )
 
+func TestWorkspaceMemberPackageManager(t *testing.T) {
+	root := tempProject(t, map[string]string{
+		"pnpm-lock.yaml":         "",
+		"pnpm-workspace.yaml":    "packages:\n  - 'apps/*'\n  - '!apps/skip'\n",
+		"apps/web/package.json":  "{}",
+		"apps/own/package.json":  `{"packageManager":"yarn@4.0.0"}`,
+		"apps/skip/package.json": "{}",
+		"other/package.json":     "{}",
+	})
+	for dir, want := range map[string]PackageManager{"apps/web": PackageManagerPNPM, "apps/own": PackageManagerYarn, "apps/skip": PackageManagerNPM, "other": PackageManagerNPM} {
+		got, ok, err := DetectPackageManager(filepath.Join(root, dir))
+		if err != nil || !ok || got != want {
+			t.Errorf("%s manager = %q, %v, %v, want %q", dir, got, ok, err, want)
+		}
+	}
+}
+
+func TestWorkspaceUnindentedList(t *testing.T) {
+	root := tempProject(t, map[string]string{
+		"pnpm-workspace.yaml":   "packages:\n- 'apps/*'\nonlyBuiltDependencies:\n- 'other'\n",
+		"apps/web/package.json": `{"scripts":{"dev":"vite"}}`,
+		"other/package.json":    `{"scripts":{"dev":"vite"}}`,
+	})
+	packages, _, err := DiscoverWorkspacePackages(root, "dev")
+	if err != nil || len(packages) != 1 || packages[0].ShortName != "web" {
+		t.Fatalf("packages = %+v, %v", packages, err)
+	}
+}
+
 func TestNormalizeHostnameName(t *testing.T) {
 	tests := []struct {
 		name string

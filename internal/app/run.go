@@ -604,6 +604,10 @@ func prepareWorkspacePackageRun(cmd cli.Command, root string, pm project.Package
 	if err != nil {
 		return RunPlan{}, err
 	}
+	pm, err = project.WorkspacePackageManager(workspacePackage.Dir, pm)
+	if err != nil {
+		return RunPlan{}, err
+	}
 	env := runner.ChildEnvForHost(childBaseEnv(), port, childHost)
 	fixedPort := cmd.TargetPort != 0
 	if explicitPort, ok := runner.ExplicitPort(workspacePackage.Script); ok {
