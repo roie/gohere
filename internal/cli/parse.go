@@ -280,8 +280,8 @@ func isExplicitPathArg(arg string) bool {
 	return strings.HasPrefix(arg, "./") ||
 		strings.HasPrefix(arg, "../") ||
 		strings.HasPrefix(arg, `/`) ||
-		strings.HasPrefix(arg, `.\\`) ||
-		strings.HasPrefix(arg, `..\\`) ||
+		strings.HasPrefix(arg, `.\`) ||
+		strings.HasPrefix(arg, `..\`) ||
 		isWindowsDrivePath(arg)
 }
 

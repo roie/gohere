@@ -142,7 +142,7 @@ func TestParseFileTargetRun(t *testing.T) {
 }
 
 func TestParseExplicitPathTarget(t *testing.T) {
-	tests := []string{".", "..", "./dist", "../site", "/tmp/site", `.\\dist`, `..\\site`, `C:\\site`}
+	tests := []string{".", "..", "./dist", "../site", "/tmp/site", `.\dist`, `..\site`, `.\\dist`, `..\\site`, `C:\\site`}
 	for _, arg := range tests {
 		t.Run(arg, func(t *testing.T) {
 			cmd, err := Parse([]string{"gohere", arg})
