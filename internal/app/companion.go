@@ -150,6 +150,7 @@ func (a *companionAuthority) Info(ctx context.Context) (companion.Info, error) {
 		"control.info",
 		"control.probe-target",
 		companion.CapabilityReserveRoutes,
+		companion.CapabilityLaunchIdentity,
 		companion.CapabilityActivateRoutes,
 		companion.CapabilityReleaseRoutes,
 		companion.CapabilityRenewRoutes,

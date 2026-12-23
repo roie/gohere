@@ -10,6 +10,22 @@ import (
 	"github.com/roie/gohere/internal/router"
 )
 
+func TestWSLStopDoesNotStartOrUpgradeRouter(t *testing.T) {
+	old := detectWSLFunc
+	detectWSLFunc = func() bool { return true }
+	defer func() { detectWSLFunc = old }()
+	control := &recordingWindowsCompanionControl{info: validWindowsCompanionInfo()}
+	control.info.RouterReady = false
+	control.info.RouterInstanceID = ""
+	defer stubWindowsCompanionFactory(t, control, nil)()
+	if err := ServiceStop(t.Context(), &strings.Builder{}); err != nil {
+		t.Fatal(err)
+	}
+	if control.readyInfoCalls != 0 || control.ensureCalls != 0 || control.infoCalls != 1 {
+		t.Fatalf("stop used readiness: %+v", control)
+	}
+}
+
 func TestResolveWindowsCompanionStartsInstalledRouterAndRefreshesHandshake(t *testing.T) {
 	control := &recordingWindowsCompanionControl{info: validWindowsCompanionInfo()}
 	control.info.RouterReady = false

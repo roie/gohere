@@ -66,6 +66,18 @@ func TestClientReadyInfoUsesOneShotInternalCommand(t *testing.T) {
 	}
 }
 
+func TestLegacyCompanionCannotReserveLaunchIdentity(t *testing.T) {
+	runner := &sequenceProcessRunner{results: []processResult{
+		{stdout: responseJSON(t, Response{ProtocolVersion: ProtocolVersion, OK: true, Info: &Info{Capabilities: []string{"control.reserve-routes-v2"}}})},
+		{stdout: responseJSON(t, Response{ProtocolVersion: ProtocolVersion, Error: &ProtocolError{Code: "invalid_request", Message: "unknown field launchId"}})},
+	}}
+	client := Client{Binary: "gohere.exe", Runner: runner}
+	_, err := client.ReserveRoutes(t.Context(), router.ReservationRequest{RunID: "run", Routes: []router.RouteReservation{{LaunchID: "identity"}}})
+	if err == nil || !strings.Contains(err.Error(), "update") || len(runner.stdins) != 1 {
+		t.Fatalf("sent %d requests, err=%v", len(runner.stdins), err)
+	}
+}
+
 func TestClientRouteLifecycleOperations(t *testing.T) {
 	reservation := router.ReservationResult{RunID: "run-a", Routes: []router.ReservedRoute{{Route: router.Route{ID: "route-1", Generation: 1, State: router.RouteStatePending, PreferredScheme: "http"}}}}
 	runner := &sequenceProcessRunner{results: []processResult{

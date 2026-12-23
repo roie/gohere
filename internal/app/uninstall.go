@@ -55,7 +55,7 @@ func Uninstall(ctx context.Context, stdout io.Writer) error {
 
 func ServiceStop(ctx context.Context, stdout io.Writer) error {
 	if detectWSLFunc() {
-		resolved, err := resolveWindowsCompanion(ctx, "control.stop-router")
+		resolved, err := openWindowsCompanion(ctx, "control.stop-router")
 		if err != nil {
 			return err
 		}

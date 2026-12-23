@@ -10,6 +10,7 @@ const maxMessageBytes = 1024 * 1024
 
 const (
 	CapabilityReserveRoutes  = "control.reserve-routes-v2"
+	CapabilityLaunchIdentity = "control.launch-identity-v1"
 	CapabilityActivateRoutes = "control.activate-routes-v3"
 	CapabilityReleaseRoutes  = "control.release-routes-v2"
 	CapabilityRenewRoutes    = "control.renew-routes-v2"

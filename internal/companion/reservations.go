@@ -10,7 +10,11 @@ import (
 )
 
 func (c Client) ReserveRoutes(ctx context.Context, request router.ReservationRequest) (router.ReservationResult, error) {
-	if err := c.requireLifecycleCapability(ctx, CapabilityReserveRoutes); err != nil {
+	capability := CapabilityReserveRoutes
+	if slices.ContainsFunc(request.Routes, func(route router.RouteReservation) bool { return route.LaunchID != "" }) {
+		capability = CapabilityLaunchIdentity
+	}
+	if err := c.requireLifecycleCapability(ctx, capability); err != nil {
 		return router.ReservationResult{}, err
 	}
 	response, err := c.Call(ctx, Request{Operation: OperationReserveRoutes, Reservation: &request})

@@ -235,7 +235,7 @@ func TestCompanionInfoAdvertisesRouteLifecycleCapabilities(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, capability := range []string{"control.reserve-routes-v2", "control.activate-routes-v3", "control.release-routes-v2", "control.renew-routes-v2", "control.delete-route-ref-v2"} {
+	for _, capability := range []string{"control.reserve-routes-v2", "control.launch-identity-v1", "control.activate-routes-v3", "control.release-routes-v2", "control.renew-routes-v2", "control.delete-route-ref-v2"} {
 		if !hasCompanionCapability(info, capability) {
 			t.Fatalf("capabilities missing %q: %#v", capability, info.Capabilities)
 		}

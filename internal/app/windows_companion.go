@@ -139,6 +139,9 @@ func validateWindowsCompanionInfo(info companion.Info, requiredCapabilities ...s
 	required := append([]string{"control.info", "control.ready-info", "control.ensure-router", "control.health"}, requiredCapabilities...)
 	for _, capability := range required {
 		if !hasCompanionCapability(info, capability) {
+			if capability == companion.CapabilityLaunchIdentity {
+				return errors.New("update the Windows gohere.exe on PATH to match this WSL CLI, or install the bundled companion with npm install -g gohere@latest")
+			}
 			return fmt.Errorf("companion does not advertise %s", capability)
 		}
 	}

@@ -1263,6 +1263,7 @@ func resolveRunRouter(ctx context.Context, stderr io.Writer, cmd cli.Command) (r
 		"control.route-statuses",
 		"control.upsert-route",
 		companion.CapabilityReserveRoutes,
+		companion.CapabilityLaunchIdentity,
 		companion.CapabilityActivateRoutes,
 		companion.CapabilityReleaseRoutes,
 		companion.CapabilityRenewRoutes,
