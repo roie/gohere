@@ -59,6 +59,38 @@ type immediateCoordinator struct{}
 
 func (immediateCoordinator) Prepare(context.Context, Change) error { return nil }
 
+type failedWriter struct{ *fakeTransport }
+
+func (failedWriter) WritePacket(context.Context, outboundPacket) error {
+	return errors.New("write failed")
+}
+
+func TestTransportFailureEndsResponder(t *testing.T) {
+	for _, op := range []string{"read", "write"} {
+		t.Run(op, func(t *testing.T) {
+			transport := failedWriter{newFakeTransport()}
+			responder, err := New(t.Context(), testInterface(), immediateCoordinator{}, withTransport(transport))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer responder.Close()
+			if op == "read" {
+				transport.Close()
+			} else {
+				responder.enqueueWrite(outboundPacket{})
+			}
+			select {
+			case <-responder.ctx.Done():
+				if responder.Err() == nil {
+					t.Fatal("transport failure not reported")
+				}
+			case <-time.After(time.Second):
+				t.Fatal("responder remained healthy after transport failure")
+			}
+		})
+	}
+}
+
 func TestNewRejectsInvalidInterfaceBeforeStartingTransport(t *testing.T) {
 	called := false
 	_, err := New(context.Background(), Interface{}, immediateCoordinator{}, withTransportFactory(func(Interface) (transport, error) {

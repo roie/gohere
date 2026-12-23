@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"time"
 
 	"github.com/roie/gohere/internal/app"
 	localcert "github.com/roie/gohere/internal/cert"
@@ -158,6 +159,10 @@ func routerStartConfig() router.StartConfig {
 func waitForRouter(ctx context.Context, done <-chan struct{}) {
 	select {
 	case <-ctx.Done():
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+		}
 	case <-done:
 	}
 }

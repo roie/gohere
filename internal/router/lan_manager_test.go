@@ -402,6 +402,43 @@ func TestSelectedLANNetworkRejectsPublicProfileTransition(t *testing.T) {
 	}
 }
 
+func TestLANManagerReplacesFailedResponderOnSameNetwork(t *testing.T) {
+	store, server, route := lanManagerFixture(t)
+	var current *fakeLANHostnameResponder
+	manager := newTestLANManager(t, store, server, func(r *fakeLANHostnameResponder) { current = r })
+	defer manager.Close()
+	manager.config.networkStillValid = func(context.Context, laninterface.Candidate) bool { return true }
+	manager.config.targetReachable = func(Route) bool { return true }
+	if _, err := manager.Create(t.Context(), route.Ref()); err != nil {
+		t.Fatal(err)
+	}
+	original := current
+	original.failure = errors.New("transport stopped")
+	manager.reconcileNetwork(t.Context())
+	if current == original || !original.closed || readLANShareRoute(t, store, route.Ref()).LANShare.State != LANShareActive {
+		t.Fatal("dead responder retained on healthy network")
+	}
+}
+
+func TestRunningShutdownKeepsResponderAliveForWithdrawal(t *testing.T) {
+	store, server, route := lanManagerFixture(t)
+	var responder *fakeLANHostnameResponder
+	manager := newTestLANManager(t, store, server, func(r *fakeLANHostnameResponder) { responder = r })
+	if _, err := manager.Create(t.Context(), route.Ref()); err != nil {
+		t.Fatal(err)
+	}
+	running := &Running{lanManager: manager, done: make(chan struct{})}
+	if err := running.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !responder.closed || responder.canceledAtClose {
+		t.Fatal("responder canceled before goodbye")
+	}
+	if readLANShareRoute(t, store, route.Ref()).LANShare.State != LANShareSuspended {
+		t.Fatal("share not suspended")
+	}
+}
+
 func TestLANManagerPreservesShareUntilEligibleNetworkReturns(t *testing.T) {
 	store, server, route := lanManagerFixture(t)
 	var responder *fakeLANHostnameResponder
@@ -846,8 +883,8 @@ func newTestLANManager(t *testing.T, store Store, server *Server, capture func(*
 			return lanCertificateMaterial{certificate: tls.Certificate{}}, nil
 		},
 		startIngress: func(context.Context, *Server, string, string) (lanIngress, error) { return &fakeLANIngress{}, nil },
-		newResponder: func(_ context.Context, _ lanmdns.Interface, coordinator lanmdns.Coordinator) (lanHostnameResponder, error) {
-			responder := &fakeLANHostnameResponder{coordinator: coordinator}
+		newResponder: func(ctx context.Context, _ lanmdns.Interface, coordinator lanmdns.Coordinator) (lanHostnameResponder, error) {
+			responder := &fakeLANHostnameResponder{coordinator: coordinator, ctx: ctx}
 			capture(responder)
 			return responder, nil
 		},
@@ -870,12 +907,15 @@ type fakeLANIngress struct{ closed bool }
 func (i *fakeLANIngress) Close() error { i.closed = true; return nil }
 
 type fakeLANHostnameResponder struct {
-	earlyConflict bool
-	coordinator   lanmdns.Coordinator
-	registration  *fakeLANRegistration
-	registered    string
-	registerCalls int
-	closed        bool
+	ctx             context.Context
+	failure         error
+	canceledAtClose bool
+	earlyConflict   bool
+	coordinator     lanmdns.Coordinator
+	registration    *fakeLANRegistration
+	registered      string
+	registerCalls   int
+	closed          bool
 }
 
 func (r *fakeLANHostnameResponder) Register(ctx context.Context, hostname string) (lanmdns.Registration, error) {
@@ -893,7 +933,12 @@ func (r *fakeLANHostnameResponder) Register(ctx context.Context, hostname string
 	}
 	return r.registration, nil
 }
-func (r *fakeLANHostnameResponder) Close() error { r.closed = true; return nil }
+func (r *fakeLANHostnameResponder) Err() error { return r.failure }
+func (r *fakeLANHostnameResponder) Close() error {
+	r.closed = true
+	r.canceledAtClose = r.ctx != nil && r.ctx.Err() != nil
+	return nil
+}
 
 type fakeLANRegistration struct {
 	id        lanmdns.RegistrationID

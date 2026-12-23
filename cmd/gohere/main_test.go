@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-func TestWaitForRouterStopsOnContextCancel(t *testing.T) {
+func TestWaitForRouterDrainsAfterContextCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	routerDone := make(chan struct{})
 	done := make(chan struct{})
@@ -20,8 +20,14 @@ func TestWaitForRouterStopsOnContextCancel(t *testing.T) {
 	cancel()
 	select {
 	case <-done:
+		t.Fatal("returned before shutdown completed")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(routerDone)
+	select {
+	case <-done:
 	case <-time.After(time.Second):
-		t.Fatal("waitForRouter did not return after context cancellation")
+		t.Fatal("waitForRouter did not return after shutdown")
 	}
 }
 

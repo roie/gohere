@@ -291,19 +291,21 @@ func (r *Responder) runActor() {
 			}
 			reschedule()
 		case result := <-r.writeResults:
-			if result.shutdown && shutdownReply != nil {
+			if result.shutdown {
 				shutdownWrites--
-				if result.err != nil {
-					shutdownReply <- fmt.Errorf("write LAN mDNS goodbye: %w", result.err)
-					shutdownReply = nil
-				} else if shutdownWrites == 0 {
-					shutdownReply <- nil
-					shutdownReply = nil
+				if shutdownReply != nil {
+					if result.err != nil {
+						shutdownReply <- fmt.Errorf("write LAN mDNS goodbye: %w", result.err)
+						shutdownReply = nil
+					} else if shutdownWrites == 0 {
+						shutdownReply <- nil
+						shutdownReply = nil
+					}
+					continue
 				}
-				continue
 			}
 			if result.err != nil {
-				r.fail(fmt.Errorf("write LAN mDNS packet: %w", result.err))
+				r.cancel(fmt.Errorf("write LAN mDNS packet: %w", result.err))
 			}
 		case result := <-r.coordinatorResults:
 			entry := claims[result.requested]
@@ -474,7 +476,9 @@ func (r *Responder) runActor() {
 						if len(entry.refs) == 0 {
 							if entry.phase == phaseActive || entry.phase == phaseAnnouncing {
 								if payload, err := goodbyeMessage(entry.current, r.iface.Prefix.Addr()); err == nil {
-									r.enqueueWrite(outboundPacket{Payload: payload, Destination: mdnsIPv4AddrPort})
+									if r.enqueueShutdownWrite(outboundPacket{Payload: payload, Destination: mdnsIPv4AddrPort}) {
+										shutdownWrites++
+									}
 								}
 							}
 							delete(claims, handle.requested)
@@ -485,7 +489,6 @@ func (r *Responder) runActor() {
 				reschedule()
 			case shutdownCommand:
 				shutdownReply = command.reply
-				shutdownWrites = 0
 				for _, entry := range claims {
 					if entry.phase != phaseActive && entry.phase != phaseAnnouncing {
 						continue

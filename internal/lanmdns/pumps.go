@@ -5,6 +5,7 @@ func (r *Responder) runReadPump() {
 	for {
 		packet, err := r.transport.ReadPacket(r.ctx)
 		if err != nil {
+			r.cancel(err)
 			return
 		}
 		select {

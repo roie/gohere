@@ -34,6 +34,7 @@ type lanIngress interface {
 }
 
 type lanHostnameResponder interface {
+	Err() error
 	Register(context.Context, string) (lanmdns.Registration, error)
 	Close() error
 }
@@ -321,7 +322,11 @@ func (m *LANManager) activate(ctx context.Context, route Route, initial bool) (L
 	m.pending[requested] = ref
 	m.mu.Unlock()
 
-	registration, err := responder.Register(ctx, requested)
+	registerCtx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(m.ctx, cancel)
+	registration, err := responder.Register(registerCtx, requested)
+	stop()
+	cancel()
 	m.mu.Lock()
 	delete(m.pending, requested)
 	if err == nil {
@@ -532,7 +537,7 @@ func (m *LANManager) ensureNetworkLocked(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	responder, err := m.config.newResponder(m.ctx, lanmdns.Interface{Index: iface.Index, Name: iface.Name, Prefix: iface.Prefix}, m)
+	responder, err := m.config.newResponder(context.WithoutCancel(m.ctx), lanmdns.Interface{Index: iface.Index, Name: iface.Name, Prefix: iface.Prefix}, m)
 	if err != nil {
 		_ = ingress.Close()
 		return err
@@ -659,15 +664,22 @@ func (m *LANManager) withdrawInvalidNetwork(ctx context.Context) bool {
 	m.mu.Lock()
 	iface, responder := m.iface, m.responder
 	m.mu.Unlock()
-	if responder == nil || m.config.networkStillValid == nil || m.config.networkStillValid(ctx, iface) {
+	if responder == nil {
 		return false
+	}
+	cause := responder.Err()
+	if cause == nil {
+		if m.config.networkStillValid == nil || m.config.networkStillValid(ctx, iface) {
+			return false
+		}
+		cause = errors.New("selected LAN interface or address changed")
 	}
 	refs := m.registeredRefs()
 	for _, ref := range refs {
 		m.server.RemoveLANRoute(ref)
 	}
 	for _, ref := range refs {
-		_ = m.suspend(ref, errors.New("selected LAN interface or address changed"))
+		_ = m.suspend(ref, cause)
 	}
 	return true
 }

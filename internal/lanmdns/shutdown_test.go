@@ -18,6 +18,32 @@ func TestFinalRegistrationCloseSendsGoodbye(t *testing.T) {
 	}
 }
 
+func TestCloseDrainsGoodbyeFromReleasedRegistration(t *testing.T) {
+	responder, _, transport, registration := activeTestResponder(t)
+	for range cap(transport.writeCh) {
+		transport.writeCh <- outboundPacket{}
+	}
+	if err := registration.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- responder.Close() }()
+	select {
+	case <-done:
+		t.Fatal("transport closed before pending goodbye")
+	case <-time.After(50 * time.Millisecond):
+	}
+	for range cap(transport.writeCh) {
+		<-transport.writeCh
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if message := unpackTestMessage(t, readTestResponse(t, transport.writeCh).Payload); message.Answer[0].Header().Ttl != 0 {
+		t.Fatal("missing goodbye")
+	}
+}
+
 func TestResponderCloseSendsGoodbyeBeforeTransportClose(t *testing.T) {
 	responder, _, transport, _ := activeTestResponder(t)
 	if err := responder.Close(); err != nil {

@@ -155,4 +155,5 @@ func (r *workspaceResponder) Register(ctx context.Context, hostname string) (lan
 	return registration, nil
 }
 
+func (r *workspaceResponder) Err() error   { return nil }
 func (r *workspaceResponder) Close() error { return nil }

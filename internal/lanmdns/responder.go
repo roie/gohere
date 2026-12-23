@@ -51,7 +51,7 @@ func withImmediateRegistration() Option {
 
 type Responder struct {
 	ctx                 context.Context
-	cancel              context.CancelFunc
+	cancel              context.CancelCauseFunc
 	transport           transport
 	coordinator         Coordinator
 	iface               Interface
@@ -108,7 +108,7 @@ func New(parent context.Context, iface Interface, coordinator Coordinator, optio
 			return nil, err
 		}
 	}
-	ctx, cancel := context.WithCancel(parent)
+	ctx, cancel := context.WithCancelCause(parent)
 	responder := &Responder{
 		ctx:                 ctx,
 		cancel:              cancel,
@@ -198,8 +198,8 @@ func (r *Responder) enqueueWriteRequest(request writeRequest) bool {
 	}
 }
 
-func (r *Responder) fail(error) {
-	r.cancel()
+func (r *Responder) Err() error {
+	return context.Cause(r.ctx)
 }
 
 func (r *Responder) Close() error {
@@ -225,7 +225,7 @@ func (r *Responder) Close() error {
 			case <-r.ctx.Done():
 			}
 		}
-		r.cancel()
+		r.cancel(nil)
 		r.closeErr = errors.Join(r.closeErr, r.transport.Close())
 		r.workers.Wait()
 	})
