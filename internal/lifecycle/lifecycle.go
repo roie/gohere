@@ -623,7 +623,7 @@ func linuxClockTicks() int64 {
 func windowsPIDAlive(pid int) bool {
 	output, err := commandOutput(processCommandTimeout, "tasklist", "/FI", fmt.Sprintf("PID eq %d", pid), "/FO", "CSV", "/NH")
 	if err != nil {
-		return false
+		return true
 	}
 	return tasklistContainsPID(string(output), pid)
 }

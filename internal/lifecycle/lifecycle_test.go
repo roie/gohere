@@ -757,6 +757,15 @@ func TestDarwinProcessStartTimeUsesBoundedCommand(t *testing.T) {
 	}
 }
 
+func TestFailedWindowsLookupDoesNotProveProcessExit(t *testing.T) {
+	old := commandOutput
+	defer func() { commandOutput = old }()
+	commandOutput = func(time.Duration, string, ...string) ([]byte, error) { return nil, errors.New("tasklist unavailable") }
+	if !windowsPIDAlive(26312) {
+		t.Fatal("failed lookup treated as proof of death")
+	}
+}
+
 func TestWindowsPIDAliveUsesBoundedCommand(t *testing.T) {
 	oldCommandOutput := commandOutput
 	defer func() {
