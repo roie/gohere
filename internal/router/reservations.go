@@ -110,9 +110,16 @@ func schemeConflictForRoute(route Route, candidate RouteReservation) error {
 	}
 }
 
+func (r Route) LogicalHost() string {
+	if r.RequestedHost != "" {
+		return r.RequestedHost
+	}
+	return r.Host
+}
+
 func reservationConflict(routes []Route, candidate RouteReservation) error {
 	for _, route := range routes {
-		if route.Host != candidate.DesiredHost || !sameOwnerCWD(route, Route{CWD: candidate.CWD, OwnerCWD: candidate.OwnerCWD}) {
+		if route.LogicalHost() != candidate.DesiredHost || !sameOwnerCWD(route, Route{CWD: candidate.CWD, OwnerCWD: candidate.OwnerCWD}) {
 			continue
 		}
 		if reservationOwnerMatches(route, candidate) {
@@ -167,7 +174,7 @@ func ReserveRoutes(store Store, request ReservationRequest, now time.Time) (Rese
 				if err := schemeConflictForRoute(existing, candidate); err != nil {
 					return nil, err
 				}
-				if existing.Host != candidate.DesiredHost || existing.LaunchID == "" || existing.LaunchID != candidate.LaunchID ||
+				if existing.LogicalHost() != candidate.DesiredHost || existing.LaunchID == "" || existing.LaunchID != candidate.LaunchID ||
 					existing.Target != candidate.Target || existing.OwnerInstance != candidate.OwnerInstance || existing.OwnerEnv != candidate.OwnerEnv {
 					return nil, fmt.Errorf("%w: cannot verify the same launch for %s; stop it before retrying", ErrReservationConflict, existing.Host)
 				}
@@ -262,6 +269,9 @@ func ReserveRoutes(store Store, request ReservationRequest, now time.Time) (Rese
 				Mode:                 candidate.Mode,
 				ProcessIdentity:      candidate.ProcessIdentity,
 				StartedAt:            now,
+			}
+			if finalHost != candidate.DesiredHost {
+				route.RequestedHost = candidate.DesiredHost
 			}
 			if route.RunnerID == "" {
 				route.RunnerID = request.RunID

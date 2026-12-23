@@ -122,6 +122,54 @@ func TestReuseRejectsReclaimedListener(t *testing.T) {
 	}
 }
 
+func TestRepeatLaunchAfterHostnameCollision(t *testing.T) {
+	client := &recordingAdminClient{}
+	cwd := t.TempDir()
+	cmd := cli.Command{}
+	plan := RunPlan{CWD: cwd, Host: "site.localhost", Name: "site", URLScheme: "http", LaunchID: "dev", Port: 43100}
+	client.routes = []router.Route{{Host: plan.Host, CWD: t.TempDir(), Target: "http://127.0.0.1:43200"}}
+	req := router.ReservationRequest{RunID: "first", TTL: time.Minute, Routes: []router.RouteReservation{routeReservationForPlan(cmd, plan)}}
+	res, err := client.ReserveRoutes(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, err := client.ActivateRoutes(t.Context(), req.RunID, res.PendingRefs(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if active[0].Host == plan.Host {
+		t.Fatal("missing collision")
+	}
+	for _, fixed := range []bool{false, true} {
+		plan.FixedPort = fixed
+		route, ok, err := plannedReusableRoute(t.Context(), client, plan)
+		if err != nil || !ok || route.Ref() != active[0].Ref() {
+			t.Fatalf("missed collided route: reused=%t err=%v", ok, err)
+		}
+		candidate := routeReservationForPlan(cmd, plan)
+		reuseRoute(&candidate, route)
+		req.Routes[0] = candidate
+		req.RunID = "again"
+		repeat, err := client.ReserveRoutes(t.Context(), req)
+		if err != nil || !repeat.Routes[0].Reused {
+			t.Fatalf("repeat: %v %v", repeat, err)
+		}
+	}
+	plan.LaunchID = "other"
+	if _, _, err := plannedReusableRoute(t.Context(), client, plan); err == nil {
+		t.Fatal("incompatible launch did not conflict")
+	}
+	plan.Port++
+	req.Routes[0] = routeReservationForPlan(cmd, plan)
+	if _, err := client.ReserveRoutes(t.Context(), req); err == nil {
+		t.Fatal("router allowed a second reservation for the same logical host")
+	}
+	plan.Host = "alias.localhost"
+	if _, ok, err := plannedReusableRoute(t.Context(), client, plan); err != nil || ok {
+		t.Fatalf("different alias: reused=%t err=%v", ok, err)
+	}
+}
+
 func TestLaunchIdentity(t *testing.T) {
 	old := startRunnerFunc
 	t.Cleanup(func() { startRunnerFunc = old })

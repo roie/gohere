@@ -61,6 +61,7 @@ type RouteRef struct {
 }
 
 type Route struct {
+	RequestedHost        string     `json:"requestedHost,omitempty"`
 	LaunchID             string     `json:"launchId,omitempty"`
 	ID                   string     `json:"id,omitempty"`
 	Generation           uint64     `json:"generation,omitempty"`
@@ -758,6 +759,7 @@ func (s *Server) handleRoutes(w http.ResponseWriter, r *http.Request) {
 		}
 		route.LANShare = nil
 		route.LaunchID = ""
+		route.RequestedHost = ""
 		s.storeMu.Lock()
 		err = UpdateStore(s.store, func(routes []Route) ([]Route, error) {
 			if routeRefIndex(routes, route.Ref()) >= 0 {

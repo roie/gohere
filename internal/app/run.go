@@ -784,7 +784,7 @@ func reusableExistingRoute(plan RunPlan, routes []router.Route) (router.Route, b
 		if route.EffectiveState() != router.RouteStateActive {
 			continue
 		}
-		if !strings.EqualFold(route.Host, plan.Host) {
+		if !strings.EqualFold(route.LogicalHost(), plan.Host) {
 			continue
 		}
 		if route.PreferredScheme != plan.URLScheme {
