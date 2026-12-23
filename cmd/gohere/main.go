@@ -146,7 +146,7 @@ func main() {
 
 func routerStartConfig() router.StartConfig {
 	stateDir := router.DefaultStateDir()
-	startConfig := router.StartConfig{RouteOwnerVerified: lifecycle.RouteProcessVerified}
+	startConfig := router.StartConfig{RouteOwnerVerified: func(route router.Route) bool { return lifecycle.RouteListenerVerified(context.Background(), route) }}
 	cfg, err := appconfig.Load(stateDir)
 	if err == nil && cfg.HTTPS {
 		certificateStore := &localcert.Store{StateDir: stateDir}

@@ -17,6 +17,7 @@ import (
 	"github.com/roie/gohere/internal/bridge"
 	"github.com/roie/gohere/internal/probe"
 	"github.com/roie/gohere/internal/router"
+	"github.com/roie/gohere/internal/runner"
 )
 
 var currentIsWSL = bridge.DetectWSL
@@ -448,6 +449,10 @@ func StopPID(pid int) {
 		time.Sleep(500 * time.Millisecond)
 		_ = process.Kill()
 	}
+}
+
+func RouteListenerVerified(ctx context.Context, route router.Route) bool {
+	return RouteProcessVerified(route) && runner.OwnsListener(ctx, route.Target, route.PID)
 }
 
 func RouteProcessVerified(route router.Route) bool {

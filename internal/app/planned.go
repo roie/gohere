@@ -339,7 +339,7 @@ func verifyReusableRoute(ctx context.Context, client adminClient, plan RunPlan, 
 	}
 	if route.LaunchID == "" || route.LaunchID != plan.LaunchID || route.ID == "" || route.Generation == 0 ||
 		(plan.FixedPort && !plannedTargetMatches(plan, route.Target)) ||
-		(route.PID > 0 && (!routeOwnedByCurrentEnv(route) || !lifecycle.RouteProcessVerified(route))) {
+		(route.PID > 0 && (!routeOwnedByCurrentEnv(route) || !lifecycle.RouteListenerVerified(ctx, route))) {
 		return router.Route{}, false, fmt.Errorf("route %s cannot be verified as the same launch; run gohere stop %s before retrying", route.Host, route.Host)
 	}
 	if err := verifyPlannedTarget(ctx, client, route.Target, plan.OwnerEnv == "wsl"); err != nil {

@@ -530,6 +530,34 @@ func TestLANShareRecoversAfterTargetReturnsOnAuthenticatedRenewal(t *testing.T) 
 	}
 }
 
+func TestLANShareRechecksActiveNativeListener(t *testing.T) {
+	store, server, route := lanManagerFixture(t)
+	route.RunID = "watcher"
+	route.LeaseExpiresAt = time.Now().Add(time.Minute)
+	if err := store.Save([]Route{route}); err != nil {
+		t.Fatal(err)
+	}
+	var responder *fakeLANHostnameResponder
+	manager := newTestLANManager(t, store, server, func(r *fakeLANHostnameResponder) { responder = r })
+	defer manager.Close()
+	verified := true
+	manager.config.routeOwnerVerified = func(Route) bool { return verified }
+	manager.config.targetReachable = func(Route) bool { return true }
+	if _, err := manager.Create(t.Context(), route.Ref()); err != nil {
+		t.Fatal(err)
+	}
+	verified = false
+	manager.recoverRenewed(t.Context(), route.RunID, []RouteRef{route.Ref()})
+	if !responder.registration.closed || readLANShareRoute(t, store, route.Ref()).LANShare.State != LANShareSuspended {
+		t.Fatal("renewal kept foreign listener published")
+	}
+	verified = true
+	manager.recoverRenewed(t.Context(), route.RunID, []RouteRef{route.Ref()})
+	if readLANShareRoute(t, store, route.Ref()).LANShare.State != LANShareActive {
+		t.Fatal("owned listener did not recover")
+	}
+}
+
 func TestLANShareRevalidatesOwnershipWhenRenewingExpiredLease(t *testing.T) {
 	for _, owner := range []string{"native", "wsl"} {
 		t.Run(owner, func(t *testing.T) {

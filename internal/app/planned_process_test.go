@@ -30,6 +30,25 @@ func TestPlannedProcessHelper(t *testing.T) {
 	if path := os.Getenv("GOHERE_PLANNED_ENV"); path != "" {
 		_ = os.WriteFile(path, []byte(strings.Join(os.Environ(), "\n")), 0600)
 	}
+	if mode == "watcher" {
+		for {
+			var signal [1]byte
+			if _, err := os.Stdin.Read(signal[:]); err != nil {
+				return
+			}
+			child := exec.Command(os.Args[0], "-test.run=^TestPlannedProcessHelper$")
+			child.Env = append(os.Environ(), "GOHERE_PLANNED_MODE=server")
+			if err := child.Start(); err != nil {
+				t.Fatal(err)
+			}
+			_, err := os.Stdin.Read(signal[:])
+			_ = child.Process.Kill()
+			_ = child.Wait()
+			if err != nil {
+				return
+			}
+		}
+	}
 	if mode == "wrapper" {
 		child := exec.Command(os.Args[0], "-test.run=^TestPlannedProcessHelper$")
 		child.Env = append(os.Environ(), "GOHERE_PLANNED_MODE=server")
@@ -70,6 +89,56 @@ func plannedServerReachable(port int) bool {
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
 	return string(b) == "planned-owned-server"
+}
+
+func TestReuseRechecksWatcherListener(t *testing.T) {
+	noWSL(t)
+	plan := plannedProcessItem(t, t.TempDir(), 0).plan
+	watcher := exec.CommandContext(t.Context(), plan.Command[0], plan.Command[1:]...)
+	watcher.Env = append(plan.Env, "GOHERE_PLANNED_MODE=watcher", "PORT="+strconv.Itoa(plan.Port))
+	input, err := watcher.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := watcher.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { input.Close(); watcher.Wait() }()
+	identity, ok := lifecycle.ProcessIdentity(watcher.Process.Pid)
+	if !ok {
+		t.Fatal("missing watcher identity")
+	}
+	route := router.Route{LaunchID: plan.LaunchID, ID: "watcher", Generation: 1, Host: plan.Host, PreferredScheme: "http", CWD: plan.CWD, OwnerEnv: runOwnerEnv(), PID: watcher.Process.Pid, ProcessIdentity: identity, Target: routeTarget("127.0.0.1", plan.Port)}
+	check := func(want bool) {
+		t.Helper()
+		_, reused, err := verifyReusableRoute(t.Context(), &recordingAdminClient{}, plan, []router.Route{route})
+		if reused != want || (err == nil) != want {
+			t.Errorf("want reuse=%v, got %v, %v", want, reused, err)
+		}
+	}
+	toggle := func(start bool) {
+		t.Helper()
+		if _, err := input.Write([]byte{1}); err != nil {
+			t.Fatal(err)
+		}
+		for deadline := time.Now().Add(5 * time.Second); plannedServerReachable(plan.Port) != start; {
+			if time.Now().After(deadline) {
+				t.Fatalf("watcher listener did not reach running=%v", start)
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	}
+	toggle(true)
+	check(true)
+	toggle(false)
+	foreign, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(plan.Port)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	foreign.Close()
+	toggle(true)
+	check(true)
 }
 
 func TestPlannedLaunchStop(t *testing.T) {

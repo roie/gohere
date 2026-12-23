@@ -250,7 +250,7 @@ func (m *LANManager) recoverRoute(ctx context.Context, route Route, renewed bool
 		err = errors.New("LAN sharing requires an active route")
 	case RouteLeaseExpired(route, m.config.now()):
 		err = errors.New("route owner lease expired")
-	case !ready && !m.ownerVerified(route, renewed):
+	case !m.ownerVerified(route, ready || renewed):
 		err = errors.New("route ownership could not be verified")
 	case m.config.targetReachable == nil || !m.config.targetReachable(route):
 		err = errors.New("route target is unreachable")
@@ -266,9 +266,9 @@ func (m *LANManager) recoverRoute(ctx context.Context, route Route, renewed bool
 	return m.activate(ctx, route, false)
 }
 
-func (m *LANManager) ownerVerified(route Route, renewed bool) bool {
+func (m *LANManager) ownerVerified(route Route, leaseVerified bool) bool {
 	if route.OwnerEnv == "wsl" || route.PID <= 0 {
-		return renewed
+		return leaseVerified
 	}
 	return m.config.routeOwnerVerified != nil && m.config.routeOwnerVerified(route)
 }

@@ -3,9 +3,43 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
 	"testing"
 	"time"
+
+	"github.com/roie/gohere/internal/lifecycle"
+	"github.com/roie/gohere/internal/router"
 )
+
+func TestRouterRejectsForeignListenerUnderLiveWrapper(t *testing.T) {
+	if os.Getenv("GOHERE_IDLE_WRAPPER") == "1" {
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		return
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRouterRejectsForeignListenerUnderLiveWrapper$")
+	cmd.Env = append(os.Environ(), "GOHERE_IDLE_WRAPPER=1")
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { in.Close(); cmd.Wait() }()
+	identity, ok := lifecycle.ProcessIdentity(cmd.Process.Pid)
+	if !ok {
+		t.Fatal("wrapper identity unavailable")
+	}
+	foreign := httptest.NewServer(http.NotFoundHandler())
+	defer foreign.Close()
+	if routerStartConfig().RouteOwnerVerified(router.Route{PID: cmd.Process.Pid, ProcessIdentity: identity, Target: foreign.URL}) {
+		t.Fatal("LAN recovery authorized unrelated listener")
+	}
+}
 
 func TestWaitForRouterDrainsAfterContextCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())

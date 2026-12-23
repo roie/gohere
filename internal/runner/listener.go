@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
+	"net/url"
 	"os"
 	"strconv"
 	"time"
@@ -13,6 +15,21 @@ import (
 var errNoListener = errors.New("no listener owner found")
 
 var findListenerPIDs = listenerPIDs
+
+func OwnsListener(ctx context.Context, target string, root int) bool {
+	u, err := url.Parse(target)
+	if err != nil {
+		return false
+	}
+	endpoint, err := netip.ParseAddrPort(u.Host)
+	if err != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, listenerConfirmTimeout)
+	defer cancel()
+	owned, err := listenerOwned(ctx, endpoint.Addr().String(), int(endpoint.Port()), root)
+	return err == nil && owned
+}
 
 func listenerOwned(ctx context.Context, host string, port, root int) (bool, error) {
 	if root <= 0 || port <= 0 || net.ParseIP(host) == nil {
