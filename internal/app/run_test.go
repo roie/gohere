@@ -1431,7 +1431,7 @@ func TestSetupForGOOSUsesWindowsSetup(t *testing.T) {
 		return nil
 	}
 
-	if err := setupForGOOS(context.Background(), "windows"); err != nil {
+	if err := setupForGOOS(t.Context(), "windows", setup.Config{HTTPS: true}); err != nil {
 		t.Fatal(err)
 	}
 	if calls != 1 {
@@ -1450,7 +1450,7 @@ func TestSetupForGOOSUsesDarwinSetup(t *testing.T) {
 		return nil
 	}
 
-	if err := setupForGOOS(context.Background(), "darwin"); err != nil {
+	if err := setupForGOOS(t.Context(), "darwin", setup.Config{HTTPS: true}); err != nil {
 		t.Fatal(err)
 	}
 	if calls != 1 {
@@ -1478,7 +1478,7 @@ func TestSetupForGOOSUsesWSLTrustHookOnLinux(t *testing.T) {
 		return nil
 	}
 
-	if err := setupForGOOS(context.Background(), "linux"); err != nil {
+	if err := setupForGOOS(t.Context(), "linux", setup.Config{HTTPS: true}); err != nil {
 		t.Fatal(err)
 	}
 	if calls != 1 {

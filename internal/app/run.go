@@ -1873,28 +1873,30 @@ func (w *linePrefixWriter) Write(p []byte) (int, error) {
 }
 
 func ensureRouter(ctx context.Context, out io.Writer, health func(context.Context) error, requireHTTPSSetup bool) error {
-	if err := health(ctx); err == nil && !requireHTTPSSetup {
-		if installedServiceOutdatedFunc() {
-			fmt.Fprint(out, outdatedServiceNotice)
+	if err := health(ctx); err != nil {
+		if err := startInstalledRouterFunc(ctx); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				return installedRouterUnavailableError(err)
+			}
+			return promptAndRunSetup(ctx, out, health, false)
 		}
-		return nil
-	} else if err == nil && requireHTTPSSetup {
+		if err := waitForRouterHealth(ctx, health, routerStartTimeout); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return promptAndRunSetup(ctx, out, health, false)
+		}
+	}
+	if installedServiceOutdatedFunc() {
+		return updateService(ctx, out, health, requireHTTPSSetup)
+	}
+	if requireHTTPSSetup {
 		return promptAndRunSetup(ctx, out, health, true)
 	}
-	if err := startInstalledRouterFunc(ctx); err == nil {
-		if err := waitForRouterHealth(ctx, health, routerStartTimeout); err == nil {
-			if requireHTTPSSetup {
-				return promptAndRunSetup(ctx, out, health, true)
-			}
-			return nil
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return installedRouterUnavailableError(err)
-	}
-	return promptAndRunSetup(ctx, out, health, false)
+	return nil
 }
 
-func promptAndRunSetup(ctx context.Context, out io.Writer, health func(context.Context) error, stopExisting bool) error {
+func confirmSetup(out io.Writer) error {
 	fmt.Fprint(out, firstRunPrompt())
 	answer, readErr := bufio.NewReader(promptInput).ReadString('\n')
 	if readErr != nil && strings.TrimSpace(answer) == "" {
@@ -1904,6 +1906,16 @@ func promptAndRunSetup(ctx context.Context, out io.Writer, health func(context.C
 	if !shouldRunSetupFromAnswer(answer) {
 		fmt.Fprint(out, "gohere was not enabled.\n\nRun gohere again when you are ready.\n")
 		return errors.New("gohere was not enabled")
+	}
+	return nil
+}
+
+func promptAndRunSetup(ctx context.Context, out io.Writer, health func(context.Context) error, stopExisting bool) error {
+	if installedServiceOutdatedFunc() && !nativeUpgradeNeeded(ctx) {
+		return installedRouterUnavailableError(errors.New("cannot safely replace the installed gohere service with this version"))
+	}
+	if err := confirmSetup(out); err != nil {
+		return err
 	}
 	if stopExisting {
 		if err := serviceStopFunc(ctx); err != nil {
@@ -2030,18 +2042,17 @@ func shouldRunSetupFromAnswer(answer string) bool {
 	return answer == "" || strings.HasPrefix(answer, "y")
 }
 
-func setupForGOOS(ctx context.Context, goos string) error {
-	cfg := setup.Config{
-		Stderr:   os.Stderr,
-		HTTPS:    true,
-		Progress: os.Stderr,
-		RouterHealth: func(ctx context.Context) error {
+func setupForGOOS(ctx context.Context, goos string, cfg setup.Config) error {
+	cfg.Stderr = os.Stderr
+	cfg.Progress = os.Stderr
+	if cfg.BeforeReplace == nil {
+		cfg.RouterHealth = func(ctx context.Context) error {
 			client, err := defaultAdminClient()
 			if err != nil {
 				return err
 			}
 			return client.Health(ctx)
-		},
+		}
 	}
 	switch goos {
 	case "linux":

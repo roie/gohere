@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -186,12 +185,17 @@ func (a *companionAuthority) ReadyInfo(ctx context.Context) (companion.Info, err
 	if err != nil || !info.RouterInstalled {
 		return info, err
 	}
-	if windowsBinaryUpgradeNeeded(ctx, a.stateDir, a.version) {
-		enableHTTPS := false
-		if config, configErr := appconfig.Load(a.stateDir); configErr == nil {
-			enableHTTPS = config.HTTPS
+	if serviceUpgradeNeeded(ctx, filepath.Join(a.stateDir, "bin", "gohere.exe"), a.version) {
+		if info.RouterReady {
+			busy, err := routerInUse(ctx, a)
+			if err != nil {
+				return companion.Info{}, err
+			}
+			if busy {
+				return info, nil
+			}
 		}
-		if _, err := a.Bootstrap(ctx, enableHTTPS); err != nil {
+		if _, err := a.Bootstrap(ctx, false); err != nil {
 			return companion.Info{}, err
 		}
 	}
@@ -485,17 +489,42 @@ func bootstrapWindowsAuthority(ctx context.Context, enableHTTPS bool, output io.
 	routerHealthy := clientErr == nil && client.Health(ctx) == nil
 	config, configErr := appconfig.Load(stateDir)
 	needsInstanceUpgrade := !exists(filepath.Join(stateDir, router.RouterInstanceFilename))
-	needsBinaryUpgrade := windowsBinaryUpgradeNeeded(ctx, stateDir, companionVersion)
+	stable := filepath.Join(stateDir, "bin", "gohere.exe")
+	needsBinaryUpgrade := serviceUpgradeNeeded(ctx, stable, companionVersion)
 	if routerHealthy && !needsInstanceUpgrade && !needsBinaryUpgrade && (!enableHTTPS || configErr == nil && config.HTTPS) {
 		return nil
 	}
-	if routerHealthy {
-		fmt.Fprintln(output, "Refreshing the Windows router...")
-		if err := ServiceStopWithConfig(ctx, output, ServiceStopConfig{StateDir: stateDir}); err != nil {
+	if !needsBinaryUpgrade && exists(stable) {
+		current, err := os.Executable()
+		if err != nil {
 			return err
 		}
+		if serviceBinaryOutdated(current, stable) {
+			return errors.New("cannot safely replace the installed Windows service. Use the matching version of gohere.exe")
+		}
+	}
+	beforeReplace := func() error {
+		if needsBinaryUpgrade && !serviceUpgradeNeeded(ctx, stable, companionVersion) {
+			return errUpdateDeferred
+		}
+		if !routerHealthy {
+			return ctx.Err()
+		}
+		busy, err := routerInUse(ctx, client)
+		if err != nil {
+			return err
+		}
+		if busy {
+			if enableHTTPS || needsInstanceUpgrade {
+				return errors.New("stop running projects before refreshing the Windows router")
+			}
+			return errUpdateDeferred
+		}
+		fmt.Fprintln(output, "Refreshing the Windows router...")
+		return ServiceStopWithConfig(ctx, output, ServiceStopConfig{StateDir: stateDir})
 	}
 	if err := setup.Windows(ctx, setup.Config{
+		BeforeReplace: beforeReplace,
 		StateDir:      stateDir,
 		HTTPS:         enableHTTPS,
 		Progress:      output,
@@ -503,6 +532,9 @@ func bootstrapWindowsAuthority(ctx context.Context, enableHTTPS bool, output io.
 		CommandStdout: output,
 		CommandStderr: output,
 	}); err != nil {
+		if errors.Is(err, errUpdateDeferred) && !enableHTTPS && !needsInstanceUpgrade {
+			return ctx.Err()
+		}
 		return err
 	}
 	client, err := defaultAdminClient()
@@ -513,62 +545,6 @@ func bootstrapWindowsAuthority(ctx context.Context, enableHTTPS bool, output io.
 		return fmt.Errorf("Windows router did not become ready after setup: %w", err)
 	}
 	return nil
-}
-
-type releaseVersion [3]uint64
-
-func windowsBinaryUpgradeNeeded(ctx context.Context, stateDir, companionVersion string) bool {
-	if _, ok := parseReleaseVersion(companionVersion); !ok {
-		return false
-	}
-	stableBinary := filepath.Join(stateDir, "bin", "gohere.exe")
-	versionCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	output, err := exec.CommandContext(versionCtx, stableBinary, "--version").Output()
-	if err != nil {
-		return false
-	}
-	return shouldUpgradeWindowsBinary(companionVersion, string(output))
-}
-
-func shouldUpgradeWindowsBinary(companionVersion, installedVersion string) bool {
-	current, currentOK := parseReleaseVersion(companionVersion)
-	installed, installedOK := parseReleaseVersion(installedVersion)
-	return currentOK && (!installedOK || compareReleaseVersions(current, installed) > 0)
-}
-
-func parseReleaseVersion(value string) (releaseVersion, bool) {
-	value = strings.TrimSpace(value)
-	value = strings.TrimSpace(strings.TrimPrefix(value, "gohere"))
-	value = strings.TrimPrefix(value, "v")
-	parts := strings.Split(value, ".")
-	if len(parts) != 3 {
-		return releaseVersion{}, false
-	}
-	var parsed releaseVersion
-	for index, part := range parts {
-		if part == "" {
-			return releaseVersion{}, false
-		}
-		component, err := strconv.ParseUint(part, 10, 64)
-		if err != nil {
-			return releaseVersion{}, false
-		}
-		parsed[index] = component
-	}
-	return parsed, true
-}
-
-func compareReleaseVersions(left, right releaseVersion) int {
-	for index := range left {
-		if left[index] < right[index] {
-			return -1
-		}
-		if left[index] > right[index] {
-			return 1
-		}
-	}
-	return 0
 }
 
 func uninstallWindowsAuthority(ctx context.Context, removeState bool, output io.Writer) error {

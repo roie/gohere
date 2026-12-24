@@ -74,7 +74,7 @@ func setupCurrentEnvironment(ctx context.Context) error {
 	if detectWSLFunc() {
 		return setupWSLAuthority(ctx)
 	}
-	return setupForGOOS(ctx, runtimeGOOS())
+	return setupForGOOS(ctx, runtimeGOOS(), setup.Config{HTTPS: true})
 }
 
 var runtimeGOOS = func() string { return runtime.GOOS }

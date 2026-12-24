@@ -15,6 +15,15 @@ import (
 	appconfig "github.com/roie/gohere/internal/config"
 )
 
+func enableHTTPSIfRequested(ctx context.Context, cfg Config, goos string) error {
+	cfg.CurrentBinary = filepath.Join(cfg.StateDir, "cli")
+	if err := os.WriteFile(cfg.CurrentBinary, []byte("test"), 0755); err != nil {
+		return err
+	}
+	cfg.CommandRunner = &recordingRunner{}
+	return cfg.installBinary(ctx, filepath.Join(cfg.StateDir, "service"), goos)
+}
+
 func rotatedCAState(t *testing.T) (string, string) {
 	t.Helper()
 	stateDir := t.TempDir()

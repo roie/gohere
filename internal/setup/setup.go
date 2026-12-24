@@ -38,6 +38,7 @@ type Config struct {
 	CommandStderr    io.Writer
 	CommandStdin     io.Reader
 	RouterHealth     func(context.Context) error
+	BeforeReplace    func() error
 	Stderr           io.Writer
 	Progress         io.Writer
 	SystemdAvailable bool
@@ -83,24 +84,16 @@ func Linux(ctx context.Context, cfg Config) error {
 	if cfg.Stderr == nil {
 		cfg.Stderr = io.Discard
 	}
-	if err := enableHTTPSIfRequested(ctx, cfg, "linux"); err != nil {
-		return err
-	}
-
 	progressf(cfg.Progress, "Installing local service...\n")
 	binDir := filepath.Join(cfg.StateDir, "bin")
 	if err := os.MkdirAll(binDir, 0700); err != nil {
 		return err
 	}
 	stableBinary := filepath.Join(binDir, "gohere")
-	if err := copyFile(cfg.CurrentBinary, stableBinary, 0755); err != nil {
+	if err := cfg.installBinary(ctx, stableBinary, "linux"); err != nil {
 		return err
 	}
 	if _, err := router.EnsureToken(cfg.StateDir); err != nil {
-		return err
-	}
-	progressf(cfg.Progress, "Allowing local HTTP/HTTPS ports...\n")
-	if err := cfg.CommandRunner.Run(ctx, "sudo", "setcap", "cap_net_bind_service=+ep", stableBinary); err != nil {
 		return err
 	}
 
@@ -142,17 +135,13 @@ func Windows(ctx context.Context, cfg Config) error {
 	if cfg.CommandRunner == nil {
 		cfg.CommandRunner = newRealRunner(cfg)
 	}
-	if err := enableHTTPSIfRequested(ctx, cfg, "windows"); err != nil {
-		return err
-	}
-
 	progressf(cfg.Progress, "Installing local service...\n")
 	binDir := filepath.Join(cfg.StateDir, "bin")
 	if err := os.MkdirAll(binDir, 0700); err != nil {
 		return err
 	}
 	stableBinary := filepath.Join(binDir, "gohere.exe")
-	if err := copyFile(cfg.CurrentBinary, stableBinary, 0755); err != nil {
+	if err := cfg.installBinary(ctx, stableBinary, "windows"); err != nil {
 		return err
 	}
 	ensureUserPath := cfg.EnsureUserPath
@@ -193,17 +182,13 @@ func Darwin(ctx context.Context, cfg Config) error {
 	if cfg.CommandRunner == nil {
 		cfg.CommandRunner = newRealRunner(cfg)
 	}
-	if err := enableHTTPSIfRequested(ctx, cfg, "darwin"); err != nil {
-		return err
-	}
-
 	progressf(cfg.Progress, "Installing local service...\n")
 	binDir := filepath.Join(cfg.StateDir, "bin")
 	if err := os.MkdirAll(binDir, 0700); err != nil {
 		return err
 	}
 	stableBinary := filepath.Join(binDir, "gohere")
-	if err := copyFile(cfg.CurrentBinary, stableBinary, 0755); err != nil {
+	if err := cfg.installBinary(ctx, stableBinary, "darwin"); err != nil {
 		return err
 	}
 	if _, err := router.EnsureToken(cfg.StateDir); err != nil {
@@ -220,10 +205,7 @@ func Darwin(ctx context.Context, cfg Config) error {
 	return nil
 }
 
-func enableHTTPSIfRequested(ctx context.Context, cfg Config, goos string) error {
-	if !cfg.HTTPS {
-		return nil
-	}
+func prepareHTTPS(ctx context.Context, cfg Config, goos string) error {
 	progressf(cfg.Progress, "Setting up HTTPS certificates...\n")
 	store := localcert.Store{StateDir: cfg.StateDir}
 	if _, err := os.Stat(store.CACertPath()); err != nil {
@@ -257,10 +239,7 @@ func enableHTTPSIfRequested(ctx context.Context, cfg Config, goos string) error 
 	if err := trustCA(ctx, store.CACertPath()); err != nil {
 		return err
 	}
-	if err := removeRetiredTrust(ctx, cfg, goos, store); err != nil {
-		return err
-	}
-	return appconfig.Save(cfg.StateDir, appconfig.Config{HTTPS: true})
+	return removeRetiredTrust(ctx, cfg, goos, store)
 }
 
 func removeRetiredTrust(ctx context.Context, cfg Config, goos string, store localcert.Store) error {
@@ -399,8 +378,11 @@ func systemdQuote(value string) string {
 	return strconv.Quote(value)
 }
 
-func copyFile(src, dst string, mode os.FileMode) error {
-	in, err := os.Open(src)
+var ErrPortPermission = errors.New("could not allow gohere to use local HTTP/HTTPS ports")
+
+func (cfg Config) installBinary(ctx context.Context, dst, goos string) error {
+	const mode = 0755
+	in, err := os.Open(cfg.CurrentBinary)
 	if err != nil {
 		return err
 	}
@@ -432,11 +414,36 @@ func copyFile(src, dst string, mode os.FileMode) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
+	if goos == "linux" {
+		progressf(cfg.Progress, "Allowing local HTTP/HTTPS ports...\n")
+		args := []string{"setcap", "cap_net_bind_service=+ep", tmpPath}
+		if cfg.BeforeReplace != nil {
+			if info, err := os.Stdin.Stat(); err != nil || info.Mode()&os.ModeCharDevice == 0 {
+				args = append([]string{"-n"}, args...)
+			}
+		}
+		if err := cfg.CommandRunner.Run(ctx, "sudo", args...); err != nil {
+			return fmt.Errorf("%w: %w", ErrPortPermission, err)
+		}
+	}
+	if cfg.HTTPS {
+		if err := prepareHTTPS(ctx, cfg, goos); err != nil {
+			return err
+		}
+	}
+	if cfg.BeforeReplace != nil {
+		if err := cfg.BeforeReplace(); err != nil {
+			return err
+		}
+	}
 	if err := replaceInstalledFile(tmpPath, dst); err != nil {
 		return err
 	}
 	cleanup = false
-	return os.Chmod(dst, mode)
+	if cfg.HTTPS {
+		return appconfig.Save(cfg.StateDir, appconfig.Config{HTTPS: true})
+	}
+	return nil
 }
 
 func replaceInstalledFile(tmpPath, dst string) error {

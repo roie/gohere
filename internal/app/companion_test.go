@@ -124,41 +124,6 @@ func TestCompanionReadyInfoStartsInstalledRouterInsideOneOperation(t *testing.T)
 	}
 }
 
-func TestReleaseVersionComparisonPreventsWindowsDowngrade(t *testing.T) {
-	newer, ok := parseReleaseVersion("gohere 1.4.0\n")
-	if !ok {
-		t.Fatal("newer version did not parse")
-	}
-	older, ok := parseReleaseVersion("v1.3.9")
-	if !ok {
-		t.Fatal("older version did not parse")
-	}
-	if compareReleaseVersions(newer, older) <= 0 || compareReleaseVersions(older, newer) >= 0 {
-		t.Fatalf("comparison = newer/older %d, older/newer %d", compareReleaseVersions(newer, older), compareReleaseVersions(older, newer))
-	}
-	if _, ok := parseReleaseVersion("dev"); ok {
-		t.Fatal("development version must not participate in automatic replacement")
-	}
-	if !shouldUpgradeWindowsBinary("1.4.0", "gohere 1.3.9\n") {
-		t.Fatal("newer companion should upgrade the installed Windows binary")
-	}
-	if !shouldUpgradeWindowsBinary("1.4.0", "unknown") {
-		t.Fatal("release companion should replace an unversioned development binary")
-	}
-	for _, test := range []struct {
-		current   string
-		installed string
-	}{
-		{current: "1.3.9", installed: "gohere 1.4.0"},
-		{current: "1.4.0", installed: "gohere 1.4.0"},
-		{current: "dev", installed: "gohere 1.3.9"},
-	} {
-		if shouldUpgradeWindowsBinary(test.current, test.installed) {
-			t.Fatalf("unexpected upgrade from installed %q using %q", test.installed, test.current)
-		}
-	}
-}
-
 func TestCompanionReadyInfoUpgradesOlderWindowsBinaryWithoutChangingHTTPSPolicy(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("test uses a POSIX script to emulate an older Windows binary")
@@ -174,6 +139,7 @@ func TestCompanionReadyInfoUpgradesOlderWindowsBinaryWithoutChangingHTTPSPolicy(
 	if err := appconfig.Save(stateDir, appconfig.Config{HTTPS: false}); err != nil {
 		t.Fatal(err)
 	}
+	client := &recordingAdminClient{}
 	bootstrapCalls := 0
 	requestedHTTPS := true
 	authority := newCompanionAuthority(CompanionConfig{
@@ -181,7 +147,7 @@ func TestCompanionReadyInfoUpgradesOlderWindowsBinaryWithoutChangingHTTPSPolicy(
 		GOOS:     "windows",
 		StateDir: stateDir,
 		AdminClient: func() (adminClient, error) {
-			return fakeAdminClient{}, nil
+			return client, nil
 		},
 		Bootstrap: func(_ context.Context, enableHTTPS bool, _ io.Writer) error {
 			bootstrapCalls++
@@ -192,6 +158,10 @@ func TestCompanionReadyInfoUpgradesOlderWindowsBinaryWithoutChangingHTTPSPolicy(
 
 	if _, err := authority.ReadyInfo(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+	client.routes = []router.Route{{Host: "running.localhost"}}
+	if info, err := authority.ReadyInfo(t.Context()); err != nil || !info.RouterReady {
+		t.Fatalf("busy router not available: %v, %v", info.RouterReady, err)
 	}
 	if bootstrapCalls != 1 || requestedHTTPS {
 		t.Fatalf("bootstrap calls = %d, requested HTTPS = %v", bootstrapCalls, requestedHTTPS)

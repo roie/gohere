@@ -70,6 +70,7 @@ func main() {
 	switch cmd.Kind {
 	case cli.CommandRun, cli.CommandRaw:
 		cmd.URLScheme = app.AutoURLScheme
+		app.Version = version
 		cwd, err := os.Getwd()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)

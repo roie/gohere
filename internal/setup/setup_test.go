@@ -41,11 +41,69 @@ func TestLinuxSetupCopiesBinaryEnsuresTokenAndRunsSetcap(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "state", "token")); err != nil {
 		t.Fatal(err)
 	}
-	if !runner.saw("sudo", "setcap", "cap_net_bind_service=+ep", stable) {
+	if len(runner.commands) == 0 || len(runner.commands[0]) != 4 {
+		t.Fatalf("commands = %#v", runner.commands)
+	}
+	staged := runner.commands[0][3]
+	if staged == stable || filepath.Dir(staged) != filepath.Dir(stable) || !runner.saw("sudo", "setcap", "cap_net_bind_service=+ep", staged) {
 		t.Fatalf("commands = %#v", runner.commands)
 	}
 	if !runner.saw(stable, "service", "run") {
 		t.Fatalf("detached service command missing: %#v", runner.commands)
+	}
+}
+
+type deniedRunner struct{ recordingRunner }
+
+func (*deniedRunner) Run(context.Context, string, ...string) error { return os.ErrPermission }
+
+func TestLinuxDeniedPortPermissionKeepsInstalledService(t *testing.T) {
+	state := t.TempDir()
+	source, stable := filepath.Join(state, "cli"), filepath.Join(state, "bin", "gohere")
+	if err := os.MkdirAll(filepath.Dir(stable), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for path, content := range map[string]string{source: "new", stable: "old"} {
+		if err := os.WriteFile(path, []byte(content), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := Linux(t.Context(), Config{StateDir: state, CurrentBinary: source, CommandRunner: &deniedRunner{}, BeforeReplace: func() error { t.Fatal("stopped before port permissions were granted"); return nil }})
+	if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("setup: %v", err)
+	}
+	data, err := os.ReadFile(stable)
+	if err != nil || string(data) != "old" {
+		t.Fatalf("installed service after denied permission = %q, %v", data, err)
+	}
+	files, err := os.ReadDir(filepath.Dir(stable))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("staging files: %v, %v", files, err)
+	}
+}
+
+func TestFailedUpgradeKeepsHTTPOnlyService(t *testing.T) {
+	for _, failure := range []string{"denied", "busy"} {
+		t.Run(failure, func(t *testing.T) {
+			state := t.TempDir()
+			src := filepath.Join(state, "cli")
+			if err := os.WriteFile(src, []byte("new"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			cfg := Config{StateDir: state, CurrentBinary: src, CommandRunner: &recordingRunner{}, HTTPS: true,
+				TrustCA: func(context.Context, string) error { return nil }, BeforeReplace: func() error { return os.ErrExist }}
+			want := os.ErrExist
+			if failure == "denied" {
+				cfg.CommandRunner = &deniedRunner{}
+				want = os.ErrPermission
+			}
+			if err := Linux(t.Context(), cfg); !errors.Is(err, want) {
+				t.Fatalf("error = %v", err)
+			}
+			if https, _ := httpsState(t, state); https {
+				t.Fatal("failed upgrade enabled HTTPS for the running HTTP-only router")
+			}
+		})
 	}
 }
 
@@ -100,7 +158,7 @@ func TestCopyFileKeepsDestinationWhenCopyFails(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := copyFile(srcDir, dst, 0755); err == nil {
+	if err := (Config{CurrentBinary: srcDir}).installBinary(t.Context(), dst, "linux"); err == nil {
 		t.Fatal("expected copy error")
 	}
 	data, err := os.ReadFile(dst)
